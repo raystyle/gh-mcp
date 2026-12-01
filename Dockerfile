@@ -15,7 +15,7 @@ COPY src ./src
 # --no-editable: the wheel is installed into the venv, so the runtime stage can
 # ship the venv alone without the source tree.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable
+    uv sync --frozen --no-dev --no-editable --extra graph
 
 # ---- runtime stage ----
 FROM python:3.12-slim-bookworm AS runtime
@@ -36,7 +36,8 @@ COPY --chown=gh-mcp:gh-mcp LICENSE README.md /app/
 RUN mkdir -p /app/data && chown gh-mcp:gh-mcp /app/data
 
 ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    GH_MCP_DATA_DIR=/app/data
 
 USER gh-mcp
 WORKDIR /app
