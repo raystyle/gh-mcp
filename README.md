@@ -110,7 +110,41 @@ Point a remote-capable MCP client at it:
 claude mcp add --transport http gh-mcp http://<host>:8080/mcp --header "Authorization: Bearer <token>"
 ```
 
+Or put the same connection in the project's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "gh-mcp": {
+      "type": "http",
+      "url": "http://<host>:8080/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
 Behind TLS, use `--transport sse`-style URLs per your client's docs; the endpoint is transport-agnostic Streamable HTTP.
+
+### Deploying on a LAN machine (notes from a real deployment)
+
+Verified on an Ubuntu host with Docker:
+
+```bash
+mkdir -p ~/srv/gh-mcp/data
+printf 'GH_MCP_BEARER_TOKEN=%s\n' "$(openssl rand -hex 24)" > ~/srv/gh-mcp/.env
+echo 'GH_MCP_DATA_DIR=/app/data' >> ~/srv/gh-mcp/.env
+docker build -t gh-mcp .
+docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080 \
+  -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env gh-mcp
+```
+
+Two things the first run got wrong, both worth checking on yours:
+
+- **Bind-mount ownership.** The mount is owned by the host user (often uid 1000) but the container runs as a non-root `gh-mcp` user (uid 999), so `/app/data` starts unwritable and the graph tools refuse with a clear error. `chown -R 999:999 ~/srv/gh-mcp/data` on the host fixes it; the image itself already sets `GH_MCP_DATA_DIR=/app/data`.
+- **Reachable address.** A multi-homed host answers on one interface only — probe with `curl -X POST http://<ip>:8080/mcp ...` from the client machine before pointing `.mcp.json` at it.
+
+Check the gate once it is up: a POST without the token must answer 401, with the token 200.
 
 ## Tools
 

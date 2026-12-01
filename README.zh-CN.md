@@ -110,6 +110,40 @@ docker run -d --name gh-mcp -p 8080:8080 \
 claude mcp add --transport http gh-mcp http://<主机>:8080/mcp --header "Authorization: Bearer <接入令牌>"
 ```
 
+或写入项目的 `.mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "gh-mcp": {
+      "type": "http",
+      "url": "http://<主机>:8080/mcp",
+      "headers": { "Authorization": "Bearer <接入令牌>" }
+    }
+  }
+}
+```
+
+### 部署到局域网机器（一次真实部署的记录）
+
+在装有 Docker 的 Ubuntu 主机上验证过：
+
+```bash
+mkdir -p ~/srv/gh-mcp/data
+printf 'GH_MCP_BEARER_TOKEN=%s
+' "$(openssl rand -hex 24)" > ~/srv/gh-mcp/.env
+echo 'GH_MCP_DATA_DIR=/app/data' >> ~/srv/gh-mcp/.env
+docker build -t gh-mcp .
+docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env gh-mcp
+```
+
+首次部署容易踩的两个坑，部署后值得核对：
+
+- **绑定挂载属主。** 挂载目录属主是宿主机用户（常见 uid 1000），而容器以非 root 的 `gh-mcp` 用户（uid 999）运行，`/app/data` 初始不可写，图谱工具会报错拒绝。在宿主机 `chown -R 999:999 ~/srv/gh-mcp/data` 即可；镜像本身已内置 `GH_MCP_DATA_DIR=/app/data`。
+- **可达地址。** 多网卡主机只在其中一个接口上可达——在客户端机器用 `curl -X POST http://<ip>:8080/mcp ...` 先探测，再写进 `.mcp.json`。
+
+启动后验证鉴权：不带令牌的 POST 必须返回 401，带令牌返回 200。
+
 ## 工具
 
 ### `search_repositories`
