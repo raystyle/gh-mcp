@@ -242,6 +242,39 @@ uv tool install "gh-mcp[graph]"   # or: uv tool install gh-mcp && uv tool instal
 
 The server is otherwise stateless; a handle is just an argument the model passes back, and everything a graph needs (clone, graph JSON, handle store) lives under one data directory: `~/.gh-mcp` by default, `GH_MCP_DATA_DIR` to override, `/app/data` in the Docker image. Code parsing is local and deterministic (tree-sitter, no LLM, nothing leaves the machine). Clones and graphs are public repositories only; `graph_build` refuses a non-public repository before cloning, like every other tool.
 
+## Observability (optional)
+
+Logs, metrics and traces ship to an [OpenObserve](https://github.com/openobserve/openobserve) instance when `OPENOBSERVE_URL` is set; unset, the server behaves exactly as before (nothing imports an OTLP SDK). Enable with the `[observability]` extra:
+
+```bash
+uv tool install "gh-mcp[observability]"
+```
+
+```bash
+OPENOBSERVE_URL=http://observe.internal:5080
+OPENOBSERVE_ORG=default
+OPENOBSERVE_AUTH_TOKEN=Basic <base64 of email:password>
+OTEL_SERVICE_NAME=gh-mcp            # distinguishes services sharing one backend
+```
+
+What lands where:
+
+- **Traces** — a span per MCP message (`tools/call search_repositories …`) with tool name, protocol version and error status; httpx spans cover the GitHub API call underneath.
+- **Metrics** — `mcp_requests` (calls and errors per method/tool) and `mcp_request_duration` (per-tool latency histogram). Tool errors reported in-band (`isError`) count as errors, not successes.
+- **Logs** — WARNING-and-up records from the whole process, via the standard `logging` bridge.
+
+The backend is a shared LAN service: every service (this one, `vuln-db-server`, …) points at the same OTLP endpoint with the same Basic token and separates itself by `OTEL_SERVICE_NAME`. Deploy one with:
+
+```bash
+docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
+  -v ~/srv/openobserve/data:/data \
+  -e ZO_ROOT_USER_EMAIL=observe@your.domain \
+  -e ZO_ROOT_USER_PASSWORD="$(openssl rand -base64 18)" \
+  public.ecr.aws/zinclabs/openobserve:latest
+```
+
+(Mind the email domain: it must be a syntactically valid one — `root@host` without a TLD panics the server at startup.)
+
 ## Limits
 
 GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request; each `get_file_contents`, `get_issue` or `get_pull_request` call is two (a visibility check, then the content), because those endpoints do not say whether a repository is private.

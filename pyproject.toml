@@ -1,6 +1,6 @@
 [project]
 name = "gh-mcp"
-version = "0.3.0"
+version = "0.4.0"
 description = "Read-only MCP server (stdio) that searches public GitHub repositories, code, issues and pull requests"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,6 +15,10 @@ dependencies = [
 
 [project.optional-dependencies]
 graph = ["graphifyy>=0.9"]
+observability = [
+    "openobserve-python-sdk>=0.2",
+    "opentelemetry-instrumentation-httpx>=0.40b0",
+]
 
 [project.scripts]
 gh-mcp = "gh_mcp.server:main"

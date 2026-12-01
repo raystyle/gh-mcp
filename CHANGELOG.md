@@ -6,6 +6,7 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ### Added
 
+- Optional observability (0.4.0), gated by `OPENOBSERVE_URL` and shipped as the `[observability]` extra: per-message MCP spans (via the SDK's OpenTelemetry middleware), `mcp_requests` / `mcp_request_duration` metrics from a custom middleware (in-band tool errors count as errors), httpx spans for GitHub API calls, and WARNING+ process logs — all to a shared OpenObserve backend, distinguished by `OTEL_SERVICE_NAME`.
 - Graph tools, built on the Graphify library (optional `[graph]` extra): `graph_build` turns a public repository into a queryable knowledge graph under an opaque handle, `graph_query` answers questions by traversing it, `graph_list` recalls what is built. State lives under one data directory (`GH_MCP_DATA_DIR`, default `~/.gh-mcp`); the handle pattern keeps the server stateless per request.
 - `search_commits`: search commits in public repositories, with `author-date`/`committer-date` sorting; private-repository matches are dropped client-side.
 - Docker image and `gh-mcp-http` entry point: the same tools as a remote MCP server over Streamable HTTP (`/mcp`, stateless), with optional pre-shared bearer-token authentication (`GH_MCP_BEARER_TOKEN`).

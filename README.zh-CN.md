@@ -240,6 +240,39 @@ uv tool install "gh-mcp[graph]"   # 或：uv tool install gh-mcp && uv tool inst
 
 服务器其余部分保持无状态：句柄只是模型传回的普通参数，图谱所需的一切（克隆、graph JSON、句柄库）都在一个数据目录下——默认 `~/.gh-mcp`，用 `GH_MCP_DATA_DIR` 覆盖，Docker 镜像中为 `/app/data`。代码解析本地且确定性（tree-sitter，无 LLM，数据不离开机器）。克隆和图谱仅限公开仓库；`graph_build` 在克隆前就拒绝非公开仓库，与其他工具一致。
 
+## 可观测性（可选）
+
+设置了 `OPENOBSERVE_URL` 时，日志、指标和追踪发送到 [OpenObserve](https://github.com/openobserve/openobserve) 实例；不设置则服务器行为与从前完全一致（不会导入任何 OTLP SDK）。启用需装 `[observability]` extra：
+
+```bash
+uv tool install "gh-mcp[observability]"
+```
+
+```bash
+OPENOBSERVE_URL=http://observe.internal:5080
+OPENOBSERVE_ORG=default
+OPENOBSERVE_AUTH_TOKEN=Basic <email:password 的 base64>
+OTEL_SERVICE_NAME=gh-mcp            # 区分共用同一后端的各服务
+```
+
+数据去向：
+
+- **Traces**——每条 MCP 消息一个 span（`tools/call search_repositories …`），带工具名、协议版本和错误状态；其下的 GitHub API 调用由 httpx span 覆盖。
+- **Metrics**——`mcp_requests`（按方法/工具统计调用与错误）和 `mcp_request_duration`（按工具的时延直方图）。以 `isError` 形式返回的工具错误计为错误而非成功。
+- **Logs**——整个进程 WARNING 及以上的日志记录，经标准 `logging` 桥接。
+
+后端是局域网公用服务：所有服务（本服务、`vuln-db-server` 等）指向同一 OTLP 端点、共用同一 Basic 令牌，以 `OTEL_SERVICE_NAME` 区分。部署一个：
+
+```bash
+docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
+  -v ~/srv/openobserve/data:/data \
+  -e ZO_ROOT_USER_EMAIL=observe@your.domain \
+  -e ZO_ROOT_USER_PASSWORD="$(openssl rand -base64 18)" \
+  public.ecr.aws/zinclabs/openobserve:latest
+```
+
+（注意邮箱域名必须是语法合法的——不带 TLD 的 `root@host` 会让服务启动时 panic。）
+
 ## 速率限制
 
 GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求；每次 `get_file_contents`、`get_issue` 或 `get_pull_request` 是两个请求（先查可见性再取内容），因为这些端点不告知仓库是否私有。

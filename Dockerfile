@@ -9,13 +9,13 @@ WORKDIR /app
 # readme and hatchling embeds it into the wheel metadata.
 COPY README.md pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-install-project --no-dev --extra graph
+    uv sync --frozen --no-install-project --no-dev --all-extras
 
 COPY src ./src
 # --no-editable: the wheel is installed into the venv, so the runtime stage can
 # ship the venv alone without the source tree.
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-editable --extra graph
+    uv sync --frozen --no-dev --no-editable --all-extras
 
 # ---- runtime stage ----
 FROM python:3.12-slim-bookworm AS runtime

@@ -37,6 +37,7 @@ from .render import issue as render_issue
 from .render import issues as render_issues
 from .render import repositories as render_repositories
 
+from . import observe
 from .graph_store import GraphStore, StoreError
 from .graphify_tools import DATA_DIR_ENV, GraphifyError, graph_build, graph_list, graph_query
 
@@ -245,14 +246,18 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         token = token_from_env(environ)
         client = GitHubClient(token)
         store = _open_store(environ)
+        # Init first: install() only appends the metrics middleware when the
+        # environment turned observability on, so the order matters.
+        observe.init(environ)
+        observe.install(server)
+        if observe.observability_enabled(environ):
+            observe.instrument_httpx(client)
         try:
             yield AppContext(client=client, has_token=bool(token), store=store)
         finally:
             await client.aclose()
             if store is not None:
                 store.close()
-
-    server = MCPServer(name=SERVER_NAME, version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
 
     server = MCPServer(name=SERVER_NAME, version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
 
