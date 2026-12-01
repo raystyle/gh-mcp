@@ -1,6 +1,6 @@
 [project]
 name = "gh-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "Read-only MCP server (stdio) that searches public GitHub repositories, code, issues and pull requests"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -10,10 +10,15 @@ dependencies = [
     "httpx>=0.28.1",
     "mcp>=2.3.0",
     "mcp-types>=2.3.0",
+    "uvicorn>=0.30",
 ]
+
+[project.optional-dependencies]
+graph = ["graphifyy>=0.9"]
 
 [project.scripts]
 gh-mcp = "gh_mcp.server:main"
+gh-mcp-http = "gh_mcp.http:main"
 
 [build-system]
 requires = ["hatchling"]

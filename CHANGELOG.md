@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Graph tools, built on the Graphify library (optional `[graph]` extra): `graph_build` turns a public repository into a queryable knowledge graph under an opaque handle, `graph_query` answers questions by traversing it, `graph_list` recalls what is built. State lives under one data directory (`GH_MCP_DATA_DIR`, default `~/.gh-mcp`); the handle pattern keeps the server stateless per request.
+- `search_commits`: search commits in public repositories, with `author-date`/`committer-date` sorting; private-repository matches are dropped client-side.
+- Docker image and `gh-mcp-http` entry point: the same tools as a remote MCP server over Streamable HTTP (`/mcp`, stateless), with optional pre-shared bearer-token authentication (`GH_MCP_BEARER_TOKEN`).
+
+## [0.2.0] — 2026-11-27
+
+### Added
+
+- `search_issues` and `search_pull_requests`: issue/PR search in public repositories, with comments/reactions/created/updated sorting and one-line description excerpts.
+- `get_issue` and `get_pull_request`: read one issue or PR with its description (clipped to 100 lines).
+- `get_file_contents` grows `recursive` (repository subtree, up to 400 entries), `start_line`/`end_line` windows and branch/tag/commit `ref`.
+
+### Changed
+
+- **Breaking:** renamed from `gh-search-mcp` to `gh-mcp` (Python package `gh_search_mcp` → `gh_mcp`). The `uv tool install` command and import paths change accordingly.
+
+## [0.1.0] — 2026-11-25
+
+### Added
+
+- Read-only stdio MCP server with `search_repositories`, `search_code` and `get_file_contents`.
+- Public-only guarantee: queries carry `is:public`, private code matches are dropped, and content endpoints refuse non-public repositories.
+- Anonymous mode: repository search works without a token; code search explains that GitHub requires one.

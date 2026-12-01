@@ -44,6 +44,7 @@ MAX_BODY_CHARS = 8_000
 
 RepoSort = Literal["best", "stars", "forks", "help-wanted-issues", "updated"]
 IssueSort = Literal["best", "comments", "reactions", "created", "updated"]
+CommitSort = Literal["best", "author-date", "committer-date"]
 IssueKind = Literal["issue", "pull_request"]
 Order = Literal["desc", "asc"]
 
@@ -266,6 +267,40 @@ class GitHubClient:
             "hidden_private": len(raw) - len(items),
         }
 
+    async def search_commits(
+        self,
+        query: str,
+        *,
+        sort: CommitSort = "best",
+        order: Order = "desc",
+        limit: int = DEFAULT_LIMIT,
+        page: int = 1,
+    ) -> dict[str, Any]:
+        """Search commits in public repositories, via ``GET /search/commits``.
+
+        Unlike code search, this works without a token (at lower rate limits). Each
+        result carries a ``repository`` object with a visibility flag, so private
+        matches are dropped here rather than filtered server-side.
+        """
+        _check_page_args(query, limit, page)
+        # GitHub refuses qualifiers-only commit queries ("Search text is required");
+        # is:public is a qualifier, so a word-only query still needs it spelled out.
+        qualified = f"{query} is:public" if "is:public" not in query.lower() else query
+        params: dict[str, Any] = {"q": qualified, "per_page": limit, "page": page}
+        if sort != "best":
+            params["sort"] = sort
+            params["order"] = order
+        data = await self._get("/search/commits", params, accept="application/vnd.github.text-match+json")
+        raw = data.get("items") or []
+        items = [item for item in raw if _is_public_code(item)]
+        return {
+            "query": qualified,
+            "total_count": int(data.get("total_count") or 0),
+            "incomplete_results": bool(data.get("incomplete_results")),
+            "items": items,
+            "hidden_private": len(raw) - len(items),
+        }
+
     async def get_file_contents(
         self,
         owner: str,
@@ -387,6 +422,10 @@ class GitHubClient:
             "html_url": str(data.get("html_url") or ""),
             "body": body,
         }
+
+    async def require_public(self, owner: str, repo: str) -> dict[str, Any]:
+        """Public wrapper for the visibility check: refuse non-public repositories."""
+        return await self._require_public(owner, repo)
 
     async def _require_public(self, owner: str, repo: str) -> dict[str, Any]:
         info = await self._get(

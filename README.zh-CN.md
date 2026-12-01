@@ -2,30 +2,35 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-一个只读的 [MCP](https://modelcontextprotocol.io) 服务器（stdio），让 agent 搜索**公开**的 GitHub 仓库、代码、issue 和 pull request，并读取搜索结果。共七个只读工具，没有任何写操作。
+一个只读的 [MCP](https://modelcontextprotocol.io) 服务器，让 agent 搜索**公开**的 GitHub 仓库、代码、commit、issue 和 pull request，并读取搜索结果。本地以 stdio 运行，也可作为 Docker 容器以 Streamable HTTP 提供远程 MCP 接入。共八个只读工具，没有任何写操作。
 
 ```text
 search_repositories   关键词 + 限定符     →  公开仓库
 search_code           关键词 + 限定符     →  公开仓库中的代码
+search_commits        关键词 + 限定符     →  公开仓库中的 commit
 search_issues         关键词 + 限定符     →  公开仓库中的 issue
 search_pull_requests  关键词 + 限定符     →  公开仓库中的 pull request
 get_file_contents     owner/repo + 路径  →  文件、目录列表或仓库树
 get_issue             owner/repo + 编号  →  单个 issue 及其描述
 get_pull_request      owner/repo + 编号  →  单个 pull request 及其描述
+
+graph_build           owner/repo         →  仓库的知识图谱（可选）
+graph_query           句柄 + 问题        →  相关子图，作为回答
+graph_list            —                  →  已建图谱清单
 ```
 
 ## 为什么做这个
 
 如果你想让 agent 拥有 GitHub 的全部能力，GitHub 官方的远程 MCP 服务器是正确选择。如果你只想要“搜索公开仓库、代码、issue 和 PR，然后读取它们”，官方服务器会把 40 多个工具（建仓库、推文件、合并 PR 等）带进每一次对话。本服务器是窄版本：
 
-- **七个只读工具。** 全部标注 `readOnlyHint`，没有任何写入 GitHub 的代码路径。
+- **八个只读工具。** 全部标注 `readOnlyHint`，没有任何写入 GitHub 的代码路径。
 - **只服务公开数据。** 仓库、issue 和 PR 查询总是携带 `is:public`，由 GitHub 在服务端过滤；代码搜索中来自私有仓库的结果会在模型看到之前被丢弃；`get_file_contents`、`get_issue` 和 `get_pull_request` 在请求内容之前会先确认仓库是公开的，否则拒绝。
 - **输出精简。** 结果渲染成紧凑的 markdown 而不是原始 API JSON；过长的描述会被截断。
 - **异步、标准技术栈。** 基于官方 Python SDK（`mcp`）和 `httpx.AsyncClient`。
 
 ## 安装
 
-需要 [uv](https://docs.astral.sh/uv/)。
+发布历史见 [CHANGELOG.md](CHANGELOG.md)。需要 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
 uv tool install git+https://github.com/raystyle/gh-mcp
@@ -48,6 +53,7 @@ uvx --from git+https://github.com/raystyle/gh-mcp gh-mcp --version
 | --------------------- | --------------------------------- | ------ |
 | `search_repositories` | 可用（速率限制更低）              | 可用   |
 | `search_code`         | 拒绝并给出说明性错误              | 可用   |
+| `search_commits`      | 可用（GitHub 速率限制较低）        | 可用   |
 | `search_issues`       | 可用（速率限制更低）              | 可用   |
 | `search_pull_requests`| 可用（速率限制更低）              | 可用   |
 | `get_file_contents`   | 可用（速率限制更低）              | 可用   |
@@ -79,6 +85,31 @@ claude mcp add-json gh-mcp '{"command":"gh-mcp","env":{"GITHUB_PAT":"<你的令�
 
 如果令牌已在服务器进程的环境中，可省略 `env` 块。
 
+## 以 Docker 服务运行（远程 MCP）
+
+同一服务器也提供 Docker 镜像，以 Streamable HTTP 提供远程 MCP 接入，供不本地拉起进程的智能体连接。
+
+```bash
+docker build -t gh-mcp .
+docker run -d --name gh-mcp -p 8080:8080 \
+  -e GITHUB_PAT=<你的令牌> \
+  -e GH_MCP_BEARER_TOKEN=<自定义接入令牌> \
+  gh-mcp
+```
+
+或用 `docker compose up -d`（从环境或 `.env` 文件读取 `GITHUB_PAT` 与 `GH_MCP_BEARER_TOKEN`；未设置接入令牌时 compose 会拒绝启动）。
+
+服务器监听 `0.0.0.0:8080`，MCP 端点为 `/mcp`（无状态，前面可放任意 HTTP 负载均衡）。这里有相互独立的两层凭据：
+
+- **`GH_MCP_BEARER_TOKEN`**——守卫*本服务器*的接入。所有客户端必须携带 `Authorization: Bearer <token>`。仅在你信任的网络中才可留空；否则任何能访问该端口的人都在消耗你的 GitHub 令牌速率额度。
+- **`GITHUB_PAT` / `GITHUB_TOKEN`**——服务器自身访问 GitHub 用的凭据，用于全部上游请求。可选，行为与 stdio 模式一致。
+
+远程 MCP 客户端接入示例：
+
+```bash
+claude mcp add --transport http gh-mcp http://<主机>:8080/mcp --header "Authorization: Bearer <接入令牌>"
+```
+
 ## 工具
 
 ### `search_repositories`
@@ -102,6 +133,18 @@ claude mcp add-json gh-mcp '{"command":"gh-mcp","env":{"GITHUB_PAT":"<你的令�
 | `query` | string | —      | 必填，最多 256 字符 |
 | `limit` | int    | 20     | 1–50              |
 | `page`  | int    | 1      | 从 1 开始          |
+
+### `search_commits`
+
+搜索公开仓库中的 commit——一个功能是怎么落地的，一个 bug 是怎么修的。`query` 接受 GitHub 的 commit 搜索语法：`fix memory leak repo:golang/go`、`add windows support language:go`、`author:torvalds`。必须包含搜索词，只有限定符的查询会被 GitHub 拒绝。
+
+| 参数    | 类型   | 默认值 | 说明                                          |
+| ------- | ------ | ------ | --------------------------------------------- |
+| `query` | string | —      | 必填，最多 256 字符                           |
+| `sort`  | string | `best` | `best`、`author-date`、`committer-date`       |
+| `order` | string | `desc` | 仅当 `sort` 不是 `best` 时生效                |
+| `limit` | int    | 20     | 1–50                                          |
+| `page`  | int    | 1      | 从 1 开始                                     |
 
 ### `search_issues` / `search_pull_requests`
 
@@ -147,9 +190,25 @@ claude mcp add-json gh-mcp '{"command":"gh-mcp","env":{"GITHUB_PAT":"<你的令�
 
 搜索类工具返回 markdown：头部是结果窗口和总数，每条结果一段，结尾在有更多页或隐藏了私有匹配时给出提示。大文件按窗口返回：头部说明当前显示的行以及续读所需的 `start_line`。二进制文件和超过 1 MB 的文件（GitHub 该端点的上限）会被拒绝并说明原因。递归树最多显示 400 个条目；可用 `path` 收窄。issue 或 pull request 的描述最多显示前 100 行，其余部分可按提示访问 URL 阅读。
 
+## 图谱工具（可选）
+
+另有三个工具把公开仓库变成可查询的知识图谱，基于 [Graphify](https://github.com/Graphify-Labs/graphify) 库（PyPI 包名 `graphifyy`，Apache-2.0）构建。需要可选依赖和 PATH 上的 `git`：
+
+```bash
+uv tool install "gh-mcp[graph]"   # 或：uv tool install gh-mcp && uv tool install "graphifyy"
+```
+
+| 工具          | 作用 |
+| ------------- | ---- |
+| `graph_build` | 浅克隆公开仓库，用 tree-sitter 把代码解析成知识图谱，注册到不透明句柄（如 `graph_a3f9x2mq`）下。重建需显式 `rebuild: true`。 |
+| `graph_query` | 用自然语言提问——如 `认证如何连接到存储`——返回相关子图，带 token `budget`（默认 2000）和遍历 `depth`（1–6，默认 2）。 |
+| `graph_list`  | 列出已建图谱的句柄、仓库和 commit。 |
+
+服务器其余部分保持无状态：句柄只是模型传回的普通参数，图谱所需的一切（克隆、graph JSON、句柄库）都在一个数据目录下——默认 `~/.gh-mcp`，用 `GH_MCP_DATA_DIR` 覆盖，Docker 镜像中为 `/app/data`。代码解析本地且确定性（tree-sitter，无 LLM，数据不离开机器）。克隆和图谱仅限公开仓库；`graph_build` 在克隆前就拒绝非公开仓库，与其他工具一致。
+
 ## 速率限制
 
-GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求；每次 `get_file_contents`、`get_issue` 或 `get_pull_request` 是两个请求（先查可见性再取内容），因为这些端点不告知仓库是否私有。
+GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求；每次 `get_file_contents`、`get_issue` 或 `get_pull_request` 是两个请求（先查可见性再取内容），因为这些端点不告知仓库是否私有。
 
 ## 开发
 

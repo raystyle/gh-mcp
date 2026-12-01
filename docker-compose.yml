@@ -1,0 +1,19 @@
+services:
+  gh-mcp:
+    build: .
+    image: gh-mcp:local
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # GitHub token (optional): raises rate limits and enables code search.
+      GITHUB_PAT: "${GITHUB_PAT:-}"
+      # Pre-shared token clients must send as 'Authorization: Bearer <token>'.
+      # Leave empty only on a trusted network.
+      GH_MCP_BEARER_TOKEN: "${GH_MCP_BEARER_TOKEN:?set GH_MCP_BEARER_TOKEN in the environment or .env}"
+    volumes:
+      # Designated persistent location, kept empty today.
+      - gh-mcp-data:/app/data
+
+volumes:
+  gh-mcp-data:

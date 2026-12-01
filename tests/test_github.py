@@ -7,7 +7,7 @@ import time
 
 import httpx
 import pytest
-from fake_github import FakeGitHub, code, error, ok, repo
+from fake_github import FakeGitHub, code, commit, error, ok, repo
 
 from gh_mcp.github import MAX_LIMIT, MAX_QUERY_LENGTH, GitHubClient, GitHubError, _public_query
 from gh_mcp.server import TOKEN_ENV_VARS, token_from_env
@@ -68,6 +68,44 @@ async def test_no_authorization_header_without_token():
     async with fake.client(None) as client:
         await client.search_repositories("x")
     assert "Authorization" not in fake.requests[0].headers
+
+
+# ---------- commit search ----------
+
+
+@pytest.mark.anyio
+async def test_commit_search_adds_is_public_and_drops_private_items():
+    fake = FakeGitHub(
+        lambda request: ok([commit("a" * 40, "public/repo"), commit("b" * 40, "secret/repo", private=True)], total=9)
+    )
+    async with fake.client() as client:
+        result = await client.search_commits("fix race")
+
+    (request,) = fake.requests
+    assert request.url.path == "/search/commits"
+    assert params_of(request) == {"q": "fix race is:public", "per_page": "20", "page": "1"}
+    assert request.headers["Accept"] == "application/vnd.github.text-match+json"
+    assert result["hidden_private"] == 1
+    assert [item["repository"]["full_name"] for item in result["items"]] == ["public/repo"]
+
+
+@pytest.mark.anyio
+async def test_commit_search_sends_sort_and_order_only_when_asked():
+    fake = FakeGitHub(lambda request: ok([commit()]))
+    async with fake.client() as client:
+        await client.search_commits("x", sort="author-date", order="asc", limit=5, page=2)
+
+    assert params_of(fake.requests[0]) == {
+        "q": "x is:public", "per_page": "5", "page": "2", "sort": "author-date", "order": "asc",
+    }
+
+
+@pytest.mark.anyio
+async def test_commit_search_does_not_duplicate_is_public():
+    fake = FakeGitHub(lambda request: ok([commit()]))
+    async with fake.client() as client:
+        await client.search_commits("x IS:Public")
+    assert params_of(fake.requests[0])["q"] == "x IS:Public"
 
 
 # ---------- public-only filtering ----------

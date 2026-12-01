@@ -1,7 +1,8 @@
 """Rendering of search results to markdown."""
 
-from fake_github import code, repo
+from fake_github import code, commit, repo
 from gh_mcp.render import DESCRIPTION_CHARS, FRAGMENT_CHARS, FRAGMENT_LINES, code as render_code
+from gh_mcp.render import commits as render_commits
 from gh_mcp.render import repositories as render_repositories
 
 
@@ -97,3 +98,33 @@ def test_code_without_fragments_still_lists_path_and_url():
 def test_empty_code_results():
     text = render_code(result([]), page=1, limit=20)
     assert "No code in public repositories matched." in text
+
+
+# ---------- commits ----------
+
+
+def test_commit_renders_sha_message_author_and_url():
+    item = commit("abc123def0" + "a" * 30, message="fix: close race\n\nThe pool reused a closed\nconnection under load.")
+    text = render_commits(result([item], total=7), sort="best", order="desc", page=1, limit=20)
+    assert text.startswith("Showing 1–1 of 7 commits in public repositories for: `q`\n")
+    assert "1. owner/repo@abc123def0 — fix: close race" in text
+    assert "by alice · 2026-03-04 · https://github.com/owner/repo/commit/" in text
+    assert "The pool reused a closed" in text  # the body excerpt below the subject
+    assert "Sorted by" not in text
+
+
+def test_commit_sort_note_and_next_page_hint():
+    text = render_commits(result([commit()], total=99), sort="author-date", order="asc", page=1, limit=20)
+    assert "Sorted by author-date (asc)." in text
+    assert "call again with page=2" in text
+
+
+def test_empty_commit_results():
+    text = render_commits(result([]), sort="best", order="desc", page=1, limit=20)
+    assert "No commits in public repositories matched." in text
+
+
+def test_long_commit_subject_is_clipped():
+    item = commit(message="w" * 300)
+    text = render_commits(result([item]), sort="best", order="desc", page=1, limit=20)
+    assert "w" * 159 + "…" in text

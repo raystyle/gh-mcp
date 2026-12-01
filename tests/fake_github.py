@@ -98,6 +98,28 @@ def error(status: int, message: str = "", headers: dict[str, str] | None = None,
     return httpx.Response(status, json={"message": message, **body}, headers=headers)
 
 
+def commit(
+    sha: str = "a" * 40,
+    full_name: str = "owner/repo",
+    private: bool = False,
+    message: str = "fix: close race in connection pool",
+    author_name: str = "alice",
+    date: str = "2026-03-04T05:06:07Z",
+) -> dict[str, Any]:
+    """A `/search/commits` result item."""
+    return {
+        "sha": sha,
+        "html_url": f"https://github.com/{full_name}/commit/{sha}",
+        "repository": {"full_name": full_name, "private": private},
+        "author": {"login": author_name},
+        "commit": {
+            "author": {"name": author_name, "date": date},
+            "committer": {"name": author_name, "date": date},
+            "message": message,
+        },
+    }
+
+
 def _raw(text: str | bytes) -> bytes:
     return text.encode("utf-8") if isinstance(text, str) else text
 

@@ -24,24 +24,44 @@ from gh_mcp.server import AppContext, create_server, search_code, search_reposit
 
 
 @pytest.mark.anyio
-async def test_exposes_exactly_five_read_only_tools():
+async def test_exposes_exactly_eleven_tools_with_honest_annotations():
     tools = {tool.name: tool for tool in await create_server(env={}).list_tools()}
 
     assert sorted(tools) == [
-        "get_file_contents", "get_issue", "get_pull_request", "search_code",
-        "search_issues", "search_pull_requests", "search_repositories",
+        "get_file_contents", "get_issue", "get_pull_request",
+        "graph_build", "graph_list", "graph_query",
+        "search_code", "search_commits", "search_issues", "search_pull_requests", "search_repositories",
     ]
     for tool in tools.values():
         annotations = tool.annotations
-        assert annotations is not None and annotations.read_only_hint is True
-        assert annotations.destructive_hint is False
+        assert annotations is not None and annotations.destructive_hint is False
         assert tool.description and tool.description.strip()
+
+    # GitHub-facing tools are read-only; the graph tools write locally (clones, graphs).
+    for name in ("get_file_contents", "get_issue", "get_pull_request", "search_code", "search_commits",
+                 "search_issues", "search_pull_requests", "search_repositories"):
+        assert tools[name].annotations is not None and tools[name].annotations.read_only_hint is True, name
+    for name in ("graph_build", "graph_list", "graph_query"):
+        assert tools[name].annotations is not None and tools[name].annotations.read_only_hint is False, name
 
     code_schema = tools["search_code"].input_schema
     assert sorted(code_schema["properties"]) == ["limit", "page", "query"]
     assert code_schema["required"] == ["query"]
     assert code_schema["properties"]["limit"]["minimum"] == 1
     assert code_schema["properties"]["limit"]["maximum"] == 50
+
+    commit_schema = tools["search_commits"].input_schema
+    assert sorted(commit_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
+
+    build_schema = tools["graph_build"].input_schema
+    assert sorted(build_schema["properties"]) == ["owner", "rebuild", "repo"]
+    assert build_schema["required"] == ["owner", "repo"]
+
+    query_schema = tools["graph_query"].input_schema
+    assert sorted(query_schema["properties"]) == ["budget", "depth", "handle", "question"]
+    assert query_schema["required"] == ["handle", "question"]
+
+    assert tools["graph_list"].input_schema["properties"] == {}
 
     repo_schema = tools["search_repositories"].input_schema
     assert sorted(repo_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
@@ -148,8 +168,9 @@ def test_stdio_handshake_tool_list_and_token_guidance():
 
         tools = {tool["name"]: tool for tool in server.rpc(2, "tools/list")["tools"]}
         assert sorted(tools) == [
-            "get_file_contents", "get_issue", "get_pull_request", "search_code",
-            "search_issues", "search_pull_requests", "search_repositories",
+            "get_file_contents", "get_issue", "get_pull_request",
+            "graph_build", "graph_list", "graph_query",
+            "search_code", "search_commits", "search_issues", "search_pull_requests", "search_repositories",
         ]
         assert tools["search_repositories"]["annotations"]["readOnlyHint"] is True
 

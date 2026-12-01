@@ -95,6 +95,34 @@ def code(result: dict[str, Any], *, page: int, limit: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+def commits(result: dict[str, Any], *, sort: str, order: str, page: int, limit: int) -> str:
+    items: list[dict[str, Any]] = result["items"]
+    lines = [
+        f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} commits in public repositories for: `{result['query']}`"
+    ]
+    if result.get("incomplete_results"):
+        lines.append("GitHub reports this result set may be incomplete.")
+    if sort != "best":
+        lines.append(f"Sorted by {sort} ({order}).")
+    if not items:
+        lines.append("No commits in public repositories matched.")
+    for number, item in enumerate(items, start=(page - 1) * limit + 1):
+        repo = (item.get("repository") or {}).get("full_name", "?")
+        commit = item.get("commit") or {}
+        message = str(commit.get("message") or "")
+        head, _, rest = message.partition("\n\n")
+        author = ((commit.get("author") or {}).get("name")) or ((item.get("author") or {}).get("login")) or "?"
+        date = str((commit.get("author") or {}).get("date") or "")
+        when = _date(date)
+        lines.append("")
+        lines.append(f"{number}. {repo}@{str(item.get('sha') or '?')[:10]} — {_clip(head, 160)}")
+        lines.append(f"   by {author} · {when} · {item.get('html_url', '')}")
+        if rest.strip():
+            lines.append(f"   {_clip(rest, DESCRIPTION_CHARS)}")
+    lines.extend(note for note in _footer(result, page, limit))
+    return "\n".join(lines) + "\n"
+
+
 # ---------- search_issues / get_issue / get_pull_request ----------
 
 

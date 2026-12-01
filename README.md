@@ -2,30 +2,35 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-A read-only [MCP](https://modelcontextprotocol.io) server, over stdio, that lets an agent search **public** GitHub repositories, code, issues and pull requests, and read what it finds. It exposes seven read-only tools and nothing that can write.
+A read-only [MCP](https://modelcontextprotocol.io) server that lets an agent search **public** GitHub repositories, code, issues and pull requests, and read what it finds. It runs over stdio for local use, and as a Docker container speaking Streamable HTTP for remote MCP access. It exposes seven read-only tools and nothing that can write.
 
 ```text
 search_repositories   keyword + qualifiers  →  public repositories
 search_code           keyword + qualifiers  →  code in public repositories
+search_commits        keyword + qualifiers  →  commits in public repositories
 search_issues         keyword + qualifiers  →  issues in public repositories
 search_pull_requests  keyword + qualifiers  →  pull requests in public repositories
 get_file_contents     owner/repo + path     →  a file, a directory listing, or a repository tree
 get_issue             owner/repo + number   →  one issue, with its description
 get_pull_request      owner/repo + number   →  one pull request, with its description
+
+graph_build           owner/repo            →  a knowledge graph of the repository (optional)
+graph_query           handle + question     →  the relevant subgraph, as the answer
+graph_list            —                     →  the graphs built so far
 ```
 
 ## Why
 
-GitHub's own remote MCP server is the right tool if you want all of GitHub in your agent. If you only want "find public repos, code, issues and PRs, then read them", it brings 40+ tools (creating repositories, pushing files, merging pull requests) into every conversation. This server is the narrow version:
+GitHub's own remote MCP server is the right tool if you want all of GitHub in your agent. If you only want "find public repos, code, commits, issues and PRs, then read them", it brings 40+ tools (creating repositories, pushing files, merging pull requests) into every conversation. This server is the narrow version:
 
-- **Seven read-only tools.** All are annotated `readOnlyHint`; there is no code path that writes to GitHub.
+- **Eight read-only tools.** All are annotated `readOnlyHint`; there is no code path that writes to GitHub.
 - **Public only.** Repository, issue and pull request queries always carry `is:public`, so GitHub filters them server-side. Code results that come from private repositories are dropped before the model sees them, and `get_file_contents`, `get_issue` and `get_pull_request` refuse any repository that is not public before they ask for content.
 - **Small output.** Results are rendered as compact markdown instead of raw API JSON; long descriptions are clipped.
 - **Async, standard stack.** Built on the official Python SDK (`mcp`) and `httpx.AsyncClient`.
 
 ## Install
 
-Requires [uv](https://docs.astral.sh/uv/).
+See [CHANGELOG.md](CHANGELOG.md) for release history. Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv tool install git+https://github.com/raystyle/gh-mcp
@@ -48,6 +53,7 @@ The token is read from the environment when the server starts: `GITHUB_PAT`, or 
 | --------------------- | ---------------------------------- | ------------ |
 | `search_repositories` | Works (lower GitHub rate limits)   | Works        |
 | `search_code`         | Refused with an explanatory error  | Works        |
+| `search_commits`      | Works (lower GitHub rate limits)   | Works        |
 | `search_issues`       | Works (lower GitHub rate limits)   | Works        |
 | `search_pull_requests`| Works (lower GitHub rate limits)   | Works        |
 | `get_file_contents`   | Works (lower GitHub rate limits)   | Works        |
@@ -79,6 +85,33 @@ Any client that takes a stdio server command:
 
 If the token is already in the server process's environment, the `env` block can be omitted.
 
+## Run as a Docker service (remote MCP)
+
+The same server is available as a Docker image speaking Streamable HTTP, for agents that connect remotely instead of spawning a process.
+
+```bash
+docker build -t gh-mcp .
+docker run -d --name gh-mcp -p 8080:8080 \
+  -e GITHUB_PAT=<your token> \
+  -e GH_MCP_BEARER_TOKEN=<an access token of your choosing> \
+  gh-mcp
+```
+
+Or with `docker compose up -d` (reads `GITHUB_PAT` and `GH_MCP_BEARER_TOKEN` from the environment or a `.env` file; compose refuses to start without the bearer token set).
+
+The server listens on `0.0.0.0:8080` with the MCP endpoint at `/mcp` (stateless, so any HTTP load balancer can sit in front). Two independent layers of credentials:
+
+- **`GH_MCP_BEARER_TOKEN`** — gates access to *this server*. Every client must send `Authorization: Bearer <token>`. Leave it unset only on a trusted network; without it anyone who reaches the port spends your GitHub token's rate limits.
+- **`GITHUB_PAT` / `GITHUB_TOKEN`** — the server's own GitHub credential, used for all upstream requests. Optional, same behaviour as the stdio server.
+
+Point a remote-capable MCP client at it:
+
+```bash
+claude mcp add --transport http gh-mcp http://<host>:8080/mcp --header "Authorization: Bearer <token>"
+```
+
+Behind TLS, use `--transport sse`-style URLs per your client's docs; the endpoint is transport-agnostic Streamable HTTP.
+
 ## Tools
 
 ### `search_repositories`
@@ -102,6 +135,18 @@ Search code in public repositories. `query` takes GitHub's code search syntax, f
 | `query`   | string | —       | Required, at most 256 characters |
 | `limit`   | int    | 20      | 1–50                             |
 | `page`   | int    | 1       | 1-based                           |
+
+### `search_commits`
+
+Search commits in public repositories — how a feature landed, or how a bug was fixed. `query` takes GitHub's commit search syntax: `fix memory leak repo:golang/go`, `add windows support language:go`, `author:torvalds`. Requires search words; qualifiers alone are refused by GitHub.
+
+| Parameter | Type   | Default | Notes                                |
+| --------- | ------ | ------- | ------------------------------------ |
+| `query`   | string | —       | Required, at most 256 characters     |
+| `sort`    | string | `best`  | `best`, `author-date`, `committer-date` |
+| `order`   | string | `desc`  | Only used when `sort` is not `best`  |
+| `limit`   | int    | 20      | 1–50                                 |
+| `page`    | int    | 1       | 1-based                              |
 
 ### `search_issues` / `search_pull_requests`
 
@@ -147,9 +192,25 @@ Read a text file, list a directory, or show a repository tree in a public reposi
 
 The search tools return markdown: a header with the result window and total, one entry per result, and a note when more pages exist or when private matches were hidden. Large files come back in windows: the header says which lines are shown and which `start_line` continues. Binary files and files over 1 MB (GitHub's limit for this endpoint) are refused with a message that says so. A recursive tree shows at most 400 entries; narrow it with `path`. An issue or pull request description is clipped to its first 100 lines, with a note pointing to the URL for the rest.
 
+## Graph tools (optional)
+
+Three more tools turn a public repository into a queryable knowledge graph, built on the [Graphify](https://github.com/Graphify-Labs/graphify) library (PyPI package `graphifyy`, Apache-2.0). They need the optional dependency and `git` on PATH:
+
+```bash
+uv tool install "gh-mcp[graph]"   # or: uv tool install gh-mcp && uv tool install "graphifyy"
+```
+
+| Tool           | What it does |
+| -------------- | ------------ |
+| `graph_build`  | Clone a public repository (shallow), parse its code with tree-sitter into a knowledge graph, and register it under an opaque handle such as `graph_a3f9x2mq`. Rebuilding is opt-in with `rebuild: true`. |
+| `graph_query`  | Ask a question in plain language — `how does auth connect to storage` — and get the relevant subgraph with a token `budget` (default 2000) and traversal `depth` (1–6, default 2). |
+| `graph_list`   | List the graphs built so far, with their handles, repositories and commits. |
+
+The server is otherwise stateless; a handle is just an argument the model passes back, and everything a graph needs (clone, graph JSON, handle store) lives under one data directory: `~/.gh-mcp` by default, `GH_MCP_DATA_DIR` to override, `/app/data` in the Docker image. Code parsing is local and deterministic (tree-sitter, no LLM, nothing leaves the machine). Clones and graphs are public repositories only; `graph_build` refuses a non-public repository before cloning, like every other tool.
+
 ## Limits
 
-GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request; each `get_file_contents`, `get_issue` or `get_pull_request` call is two (a visibility check, then the content), because those endpoints do not say whether a repository is private.
+GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request; each `get_file_contents`, `get_issue` or `get_pull_request` call is two (a visibility check, then the content), because those endpoints do not say whether a repository is private.
 
 ## Development
 
