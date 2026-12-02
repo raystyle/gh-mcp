@@ -170,7 +170,7 @@ docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-
 
 ### `search_commits`
 
-搜索公开仓库中的 commit——一个功能是怎么落地的，一个 bug 是怎么修的。`query` 接受 GitHub 的 commit 搜索语法：`fix memory leak repo:golang/go`、`add windows support language:go`、`author:torvalds`。必须包含搜索词，只有限定符的查询会被 GitHub 拒绝。
+搜索公开仓库中的 commit——一个功能是怎么落地的，一个 bug 是怎么修的。`query` 接受 GitHub 的 commit 搜索语法：`fix memory leak repo:golang/go`、`add windows support language:go`、`author:torvalds`。部分纯限定符查询会被 GitHub 拒绝，稳妥起见至少带一个搜索词。
 
 | 参数    | 类型   | 默认值 | 说明                                          |
 | ------- | ------ | ------ | --------------------------------------------- |
@@ -239,6 +239,16 @@ uv tool install "gh-mcp[graph]"   # 或：uv tool install gh-mcp && uv tool inst
 | `graph_list`  | 列出已建图谱的句柄、仓库和 commit。 |
 
 服务器其余部分保持无状态：句柄只是模型传回的普通参数，图谱所需的一切（克隆、graph JSON、句柄库）都在一个数据目录下——默认 `~/.gh-mcp`，用 `GH_MCP_DATA_DIR` 覆盖，Docker 镜像中为 `/app/data`。代码解析本地且确定性（tree-sitter，无 LLM，数据不离开机器）。克隆和图谱仅限公开仓库；`graph_build` 在克隆前就拒绝非公开仓库，与其他工具一致。
+
+## Agent skill
+
+[`skills/gh-research/`](skills/gh-research/) 是标准 [Agent Skills](https://agentskills.io) 格式的技能，把十一个工具组织成先例研究工作流：搜索定位 → 读取理解 → 图谱分析，附测试用例分析与错误恢复模式。可装进任何兼容 skills 的 agent（Claude Code、Cursor 等）：
+
+```bash
+npx skills add raystyle/gh-mcp
+```
+
+或把 `skills/gh-research/` 目录复制进 agent 的 skills 目录；加载器只需要 `SKILL.md`。
 
 ## 可观测性（可选）
 

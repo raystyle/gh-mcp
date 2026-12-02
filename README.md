@@ -172,7 +172,7 @@ Search code in public repositories. `query` takes GitHub's code search syntax, f
 
 ### `search_commits`
 
-Search commits in public repositories — how a feature landed, or how a bug was fixed. `query` takes GitHub's commit search syntax: `fix memory leak repo:golang/go`, `add windows support language:go`, `author:torvalds`. Requires search words; qualifiers alone are refused by GitHub.
+Search commits in public repositories — how a feature landed, or how a bug was fixed. `query` takes GitHub's commit search syntax: `fix memory leak repo:golang/go`, `add windows support language:go`, `author:torvalds`. Some qualifiers-only queries are refused by GitHub; include a search word to be safe.
 
 | Parameter | Type   | Default | Notes                                |
 | --------- | ------ | ------- | ------------------------------------ |
@@ -241,6 +241,16 @@ uv tool install "gh-mcp[graph]"   # or: uv tool install gh-mcp && uv tool instal
 | `graph_list`   | List the graphs built so far, with their handles, repositories and commits. |
 
 The server is otherwise stateless; a handle is just an argument the model passes back, and everything a graph needs (clone, graph JSON, handle store) lives under one data directory: `~/.gh-mcp` by default, `GH_MCP_DATA_DIR` to override, `/app/data` in the Docker image. Code parsing is local and deterministic (tree-sitter, no LLM, nothing leaves the machine). Clones and graphs are public repositories only; `graph_build` refuses a non-public repository before cloning, like every other tool.
+
+## Agent skill
+
+[`skills/gh-research/`](skills/gh-research/) is a standard [Agent Skills](https://agentskills.io)-format skill that turns the eleven tools into a precedent-research workflow: locate with search, understand with reads, analyze with graphs, plus test-suite-analysis and error-recovery patterns. Install it into any skills-compatible agent (Claude Code, Cursor, and others):
+
+```bash
+npx skills add raystyle/gh-mcp
+```
+
+Or copy `skills/gh-research/` into your agent's skills directory; the loader only needs `SKILL.md`.
 
 ## Observability (optional)
 

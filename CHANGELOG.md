@@ -4,6 +4,16 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- `search_commits` no longer claims qualifiers-only queries are always refused (a plain `repo:` query works; only some qualifier combinations are rejected). Tool description and READMEs corrected.
+- The "result set may be incomplete" note is no longer printed for empty search results — it was noise when there was nothing to be incomplete about.
+- Metrics middleware skips streaming/subscription methods: an open `subscriptions/listen` SSE connection was recorded as the slowest "request" (825 s) and dominated every latency ranking.
+
+### Added
+
+- `skills/gh-research/`: a standard Agent Skills-format skill (SKILL.md + reference.md, agentskills.io spec, structured after anthropics/skills and openserv-labs/skills precedents) teaching agents the precedent-research workflow across all eleven tools.
+
 ### Performance
 
 - `get_file_contents`, `get_issue` and `get_pull_request` now send their visibility check and content request concurrently instead of serially: measured end-to-end latency on the deployed service dropped 39–62% (get_issue 1404→856 ms, get_file_contents 2204→846 ms in OpenObserve traces). A private repository is still refused — the visibility error is raised before any content is returned — only the parallel request itself now also goes out.

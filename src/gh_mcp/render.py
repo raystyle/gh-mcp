@@ -38,7 +38,7 @@ def _footer(result: dict[str, Any], page: int, limit: int) -> list[str]:
 def repositories(result: dict[str, Any], *, sort: str, order: str, page: int, limit: int) -> str:
     items: list[dict[str, Any]] = result["items"]
     lines = [f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} public repositories for: `{result['query']}`"]
-    if result.get("incomplete_results"):
+    if result.get("incomplete_results") and result["items"]:
         lines.append("GitHub reports this result set may be incomplete.")
     if sort != "best":
         lines.append(f"Sorted by {sort} ({order}).")
@@ -79,7 +79,7 @@ def _fragments(item: dict[str, Any]) -> list[str]:
 def code(result: dict[str, Any], *, page: int, limit: int) -> str:
     items: list[dict[str, Any]] = result["items"]
     lines = [f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} code results in public repositories for: `{result['query']}`"]
-    if result.get("incomplete_results"):
+    if result.get("incomplete_results") and result["items"]:
         lines.append("GitHub reports this result set may be incomplete.")
     if not items:
         lines.append("No code in public repositories matched.")
@@ -100,7 +100,7 @@ def commits(result: dict[str, Any], *, sort: str, order: str, page: int, limit: 
     lines = [
         f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} commits in public repositories for: `{result['query']}`"
     ]
-    if result.get("incomplete_results"):
+    if result.get("incomplete_results") and result["items"]:
         lines.append("GitHub reports this result set may be incomplete.")
     if sort != "best":
         lines.append(f"Sorted by {sort} ({order}).")
@@ -150,7 +150,7 @@ def issues(result: dict[str, Any], *, kind: str, sort: str, order: str, page: in
     word = "pull requests" if kind == "pull_request" else "issues"
     items: list[dict[str, Any]] = result["items"]
     lines = [f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} public {word} for: `{result['query']}`"]
-    if result.get("incomplete_results"):
+    if result.get("incomplete_results") and result["items"]:
         lines.append("GitHub reports this result set may be incomplete.")
     if sort != "best":
         lines.append(f"Sorted by {sort} ({order}).")

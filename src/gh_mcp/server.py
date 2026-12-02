@@ -308,7 +308,7 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
                 max_length=MAX_QUERY_LENGTH,
                 description=(
                     "Commit search text with optional GitHub qualifiers, e.g. `fix memory leak author:torvalds "
-                    "repo:rust-lang/rust` or `merge branch language:go`. Requires search words, not qualifiers alone."
+                    "repo:rust-lang/rust` or `merge branch language:go`. Some qualifiers-only queries are refused by GitHub; include at least one search word to be safe."
                 ),
             ),
         ],

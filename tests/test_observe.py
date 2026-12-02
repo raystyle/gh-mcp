@@ -110,6 +110,16 @@ async def test_exception_counts_as_error_and_reraises(metrics):
 
 
 @pytest.mark.anyio
+async def test_streaming_methods_are_not_measured(metrics):
+    middleware, fake = metrics
+    result = await middleware(FakeCtx("subscriptions/listen"), lambda ctx: _ok(FakeResult()))
+    assert result is not None
+    assert fake.calls.values == []  # SSE lifetime must not pollute latency metrics
+    assert fake.errors.values == []
+    assert fake.duration.values == []
+
+
+@pytest.mark.anyio
 async def test_non_tool_method_has_no_tool_attribute(metrics):
     middleware, fake = metrics
     await middleware(FakeCtx("ping"), lambda ctx: _ok(FakeResult()))

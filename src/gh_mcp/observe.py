@@ -72,7 +72,13 @@ class ToolMetricsMiddleware:
 
     Spans (the SDK's OpenTelemetryMiddleware) tell you *why* a call failed;
     these counters tell you *that* it is failing, cheaply and continuously.
+
+    Streaming and notification-style methods are skipped: an open SSE stream
+    (`subscriptions/listen`) would otherwise dominate every latency ranking
+    with its connection lifetime, and notifications carry no result to grade.
     """
+
+    SKIP_METHODS = frozenset({"subscriptions/listen", "notifications/cancelled", "notifications/initialized"})
 
     def __init__(self) -> None:
         from opentelemetry import metrics
@@ -87,6 +93,8 @@ class ToolMetricsMiddleware:
         ctx: Any,
         call_next: Callable[[Any], Awaitable[Any]],
     ) -> Any:
+        if ctx.method in self.SKIP_METHODS:
+            return await call_next(ctx)
         name = ctx.params.get("name") if isinstance(ctx.params, dict) else None
         attributes = {"mcp.method": ctx.method}
         if isinstance(name, str):
