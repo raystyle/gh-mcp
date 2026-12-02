@@ -11,10 +11,11 @@ import asyncio
 import base64
 import binascii
 import time
-from typing import Any, Literal, Self
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
+from typing_extensions import Self
 
 from . import __version__
 

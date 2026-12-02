@@ -433,6 +433,7 @@ dependencies = [
     { name = "httpx" },
     { name = "mcp" },
     { name = "mcp-types" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
     { name = "uvicorn" },
 ]
 
@@ -461,6 +462,7 @@ requires-dist = [
     { name = "mcp-types", specifier = ">=2.3.0" },
     { name = "openobserve-python-sdk", marker = "extra == 'observability'", specifier = ">=0.2" },
     { name = "opentelemetry-instrumentation-httpx", marker = "extra == 'observability'", specifier = ">=0.40b0" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'", specifier = ">=4.6" },
     { name = "uvicorn", specifier = ">=0.30" },
 ]
 provides-extras = ["graph", "observability"]

@@ -8,12 +8,13 @@ import queue
 import subprocess
 import sys
 import threading
-from typing import Any, Self
+from typing import Any
 
 import httpx
 import pytest
 from fake_github import FakeGitHub, code, error, ok
 from mcp.server.mcpserver.exceptions import ToolError
+from typing_extensions import Self
 
 from gh_mcp import __version__
 from gh_mcp.server import AppContext, create_server, search_code, search_repositories
