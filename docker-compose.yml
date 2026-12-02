@@ -1,7 +1,8 @@
 services:
   gh-mcp:
-    build: .
-    image: gh-mcp:local
+    # Tagged GHCR image (the release pipeline publishes on v* tags).
+    # The minor tag auto-picks patch releases; pin an exact tag to freeze.
+    image: ghcr.io/raystyle/gh-mcp:0.4
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -11,9 +12,19 @@ services:
       # Pre-shared token clients must send as 'Authorization: Bearer <token>'.
       # Leave empty only on a trusted network.
       GH_MCP_BEARER_TOKEN: "${GH_MCP_BEARER_TOKEN:?set GH_MCP_BEARER_TOKEN in the environment or .env}"
+      # Observability: shared LAN OpenObserve (unset = off).
+      OPENOBSERVE_URL: "${OPENOBSERVE_URL:-}"
+      OPENOBSERVE_ORG: "${OPENOBSERVE_ORG:-default}"
+      OPENOBSERVE_AUTH_TOKEN: "${OPENOBSERVE_AUTH_TOKEN:-}"
+      OTEL_SERVICE_NAME: gh-mcp
+      # Graph state location inside the /app/data volume.
+      GH_MCP_DATA_DIR: /app/data
     volumes:
-      # Designated persistent location, kept empty today.
       - gh-mcp-data:/app/data
+    labels:
+      # Watched by the host's shared watchtower (container-name filter
+      # "pve-mcp,gh-mcp"); the label alone is not what selects it here.
+      - com.centurylinklabs.watchtower.enable=true
 
 volumes:
   gh-mcp-data:
