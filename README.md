@@ -19,6 +19,10 @@ graph_query           handle + question     →  the relevant subgraph, as the a
 graph_list            —                     →  the graphs built so far
 ```
 
+## Fleet
+
+gh-mcp is a member of the [ohmymcp fleet](https://github.com/raystyle/ohmymcp) — the home-lab MCP control plane where it is organized, deployed and observed alongside pve-mcp and vuln-db-server. Fleet repos carry the [`ohmymcp-fleet`](https://github.com/topics/ohmymcp-fleet) topic.
+
 ## Why
 
 GitHub's own remote MCP server is the right tool if you want all of GitHub in your agent. If you only want "find public repos, code, commits, issues and PRs, then read them", it brings 40+ tools (creating repositories, pushing files, merging pull requests) into every conversation. This server is the narrow version:

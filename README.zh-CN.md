@@ -19,6 +19,10 @@ graph_query           句柄 + 问题        →  相关子图，作为回答
 graph_list            —                  →  已建图谱清单
 ```
 
+## 舰队
+
+gh-mcp 是 [ohmymcp 舰队](https://github.com/raystyle/ohmymcp)的成员——家庭实验室的 MCP 控制平面，与 pve-mcp、vuln-db-server 一起被统一组织、部署和观测。舰队仓库统一挂 [`ohmymcp-fleet`](https://github.com/topics/ohmymcp-fleet) topic。
+
 ## 为什么做这个
 
 如果你想让 agent 拥有 GitHub 的全部能力，GitHub 官方的远程 MCP 服务器是正确选择。如果你只想要“搜索公开仓库、代码、issue 和 PR，然后读取它们”，官方服务器会把 40 多个工具（建仓库、推文件、合并 PR 等）带进每一次对话。本服务器是窄版本：
