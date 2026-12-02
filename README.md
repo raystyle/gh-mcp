@@ -128,16 +128,17 @@ Behind TLS, use `--transport sse`-style URLs per your client's docs; the endpoin
 
 ### Deploying on a LAN machine (notes from a real deployment)
 
-Verified on an Ubuntu host with Docker:
+Release tags publish `ghcr.io/raystyle/gh-mcp` (multi-arch), so a deployment pulls instead of building. Verified on an Ubuntu host with Docker:
 
 ```bash
 mkdir -p ~/srv/gh-mcp/data
 printf 'GH_MCP_BEARER_TOKEN=%s\n' "$(openssl rand -hex 24)" > ~/srv/gh-mcp/.env
-echo 'GH_MCP_DATA_DIR=/app/data' >> ~/srv/gh-mcp/.env
-docker build -t gh-mcp .
 docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080 \
-  -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env gh-mcp
+  -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env \
+  ghcr.io/raystyle/gh-mcp:0.4
 ```
+
+To keep it current, the host's existing watchtower can watch `gh-mcp` by container name alongside its other services. The `:0.4` minor tag means patch releases arrive automatically and minors never drift; pin an exact tag (e.g. `:0.4.2`) to freeze updates.
 
 Two things the first run got wrong, both worth checking on yours:
 

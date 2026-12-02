@@ -126,16 +126,16 @@ claude mcp add --transport http gh-mcp http://<主机>:8080/mcp --header "Author
 
 ### 部署到局域网机器（一次真实部署的记录）
 
-在装有 Docker 的 Ubuntu 主机上验证过：
+发布 tag 会自动构建并推送 `ghcr.io/raystyle/gh-mcp`（多架构），部署只需拉镜像，不必本地构建。在装有 Docker 的 Ubuntu 主机上：
 
 ```bash
 mkdir -p ~/srv/gh-mcp/data
 printf 'GH_MCP_BEARER_TOKEN=%s
 ' "$(openssl rand -hex 24)" > ~/srv/gh-mcp/.env
-echo 'GH_MCP_DATA_DIR=/app/data' >> ~/srv/gh-mcp/.env
-docker build -t gh-mcp .
-docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env gh-mcp
+docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env ghcr.io/raystyle/gh-mcp:0.4
 ```
+
+要保持更新，可让主机上已有的 watchtower 按容器名一并守护 `gh-mcp`。`:0.4` 次版本标签意味着补丁版本自动到位、次版本不漂移；要冻结更新就钉死精确 tag（如 `:0.4.2`）。
 
 首次部署容易踩的两个坑，部署后值得核对：
 
