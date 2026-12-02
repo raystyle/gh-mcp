@@ -54,7 +54,10 @@ class BearerAuthMiddleware:
         scheme, _, value = headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not secrets.compare_digest(value.strip(), self.token):
             response = JSONResponse(
-                {"error": "unauthorized", "detail": "Send the pre-shared token as 'Authorization: Bearer <token>'."},
+                {
+                    "error": "unauthorized",
+                    "detail": "Send the pre-shared token as 'Authorization: Bearer <token>'.",
+                },
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
@@ -72,16 +75,30 @@ def create_http_app(env: Mapping[str, str] | None = None, *, host: str = DEFAULT
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="gh-mcp-http", description="Remote MCP server (Streamable HTTP) for gh-mcp.")
+    parser = argparse.ArgumentParser(
+        prog="gh-mcp-http",
+        description="Remote MCP server (Streamable HTTP) for gh-mcp.",
+    )
     parser.add_argument("-V", "--version", action="version", version=__version__)
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind address (default: {DEFAULT_HOST}).")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port (default: {DEFAULT_PORT}).")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=DEFAULT_PORT,
+        help=f"Bind port (default: {DEFAULT_PORT}).",
+    )
     args = parser.parse_args(argv)
 
     # httpx logs every request at INFO; that only clutters the server log.
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    uvicorn.run(create_http_app(host=args.host), host=args.host, port=args.port, log_level="info", access_log=False)
+    uvicorn.run(
+        create_http_app(host=args.host),
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        access_log=False,
+    )
 
 
 if __name__ == "__main__":  # pragma: no cover

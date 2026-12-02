@@ -20,7 +20,7 @@ PUBLIC = {"private": False, "default_branch": "main"}
 
 
 def params_of(request: httpx.Request) -> dict[str, str]:
-    return {key: value for key, value in request.url.params.multi_items()}
+    return dict(request.url.params.multi_items())
 
 
 def public(request: httpx.Request) -> httpx.Response:
@@ -46,7 +46,10 @@ async def test_issue_search_adds_is_public_and_is_issue():
     (request,) = fake.requests
     assert request.url.path == "/search/issues"
     assert params_of(request) == {
-        "q": "memory leak is:issue is:public", "per_page": "20", "page": "1", "advanced_search": "true"
+        "q": "memory leak is:issue is:public",
+        "per_page": "20",
+        "page": "1",
+        "advanced_search": "true",
     }
     assert request.headers["Accept"] == "application/vnd.github.text-match+json"
     assert result["total_count"] == 25 and result["kind"] == "issue"
@@ -59,8 +62,12 @@ async def test_pull_request_search_uses_is_pr_and_sends_sort_when_asked():
         await client.search_issues("fuzz", kind="pull_request", sort="updated", order="asc", limit=5, page=3)
 
     assert params_of(fake.requests[0]) == {
-        "q": "fuzz is:pr is:public", "per_page": "5", "page": "3",
-        "sort": "updated", "order": "asc", "advanced_search": "true",
+        "q": "fuzz is:pr is:public",
+        "per_page": "5",
+        "page": "3",
+        "sort": "updated",
+        "order": "asc",
+        "advanced_search": "true",
     }
 
 
@@ -96,7 +103,10 @@ async def test_invalid_arguments_are_rejected_before_any_request():
 
 @pytest.mark.anyio
 async def test_get_issue_checks_visibility_then_reads_the_issue():
-    table = {REPO: public, ISSUE: static(issue_item(7, title="Crash on start", state="closed", comments=3, labels=["bug"]))}
+    table = {
+        REPO: public,
+        ISSUE: static(issue_item(7, title="Crash on start", state="closed", comments=3, labels=["bug"])),
+    }
     fake = FakeGitHub(routes(table))
     async with fake.client() as client:
         result = await client.get_issue("o", "r", 7)
@@ -123,7 +133,10 @@ async def test_private_repository_is_refused_with_content_never_returned():
     # Since the concurrent-fetch optimization, the content request goes out in
     # parallel; what matters is that the visibility error is the one surfaced
     # (no content ever leaves this method for a private repository).
-    for info in ({"private": True, "default_branch": "main"}, {"default_branch": "main"}):
+    for info in (
+        {"private": True, "default_branch": "main"},
+        {"default_branch": "main"},
+    ):
         fake = FakeGitHub(routes({REPO: static(info)}))
         async with fake.client() as client:
             with pytest.raises(GitHubError, match="not a public repository"):
@@ -183,8 +196,22 @@ def search_result(items, total=None, *, kind="issue", hidden_private=0):
 
 
 def test_issue_list_rendering():
-    item = issue_item(1, title="Crash on start", state="closed", comments=2, labels=["bug", "crash"], reactions=7)
-    text = render_issues(search_result([item], total=45), kind="issue", sort="best", order="desc", page=1, limit=20)
+    item = issue_item(
+        1,
+        title="Crash on start",
+        state="closed",
+        comments=2,
+        labels=["bug", "crash"],
+        reactions=7,
+    )
+    text = render_issues(
+        search_result([item], total=45),
+        kind="issue",
+        sort="best",
+        order="desc",
+        page=1,
+        limit=20,
+    )
     assert text.startswith("Showing 1–1 of 45 public issues for: `q`\n")
     assert "1. Crash on start — issue #1 · closed · 2 comments · 7 reactions" in text
     assert "   owner/repo · opened by alice · https://github.com/owner/repo/issues/1" in text
@@ -195,7 +222,14 @@ def test_issue_list_rendering():
 
 def test_pull_request_list_rendering():
     item = issue_item(5, title="Fix leak", state="open", pull_request=True, draft=True, user="bob")
-    text = render_issues(search_result([item], total=1), kind="pull_request", sort="updated", order="asc", page=1, limit=20)
+    text = render_issues(
+        search_result([item], total=1),
+        kind="pull_request",
+        sort="updated",
+        order="asc",
+        page=1,
+        limit=20,
+    )
     assert text.startswith("Showing 1–1 of 1 public pull requests for: `q`\n")
     assert "1. Fix leak — pull request #5 · open draft" in text
     assert "   owner/repo · opened by bob · https://github.com/owner/repo/pull/5" in text
@@ -204,8 +238,17 @@ def test_pull_request_list_rendering():
 
 
 def test_issue_list_without_optional_fields():
-    bare = {"number": 1, "title": "T", "state": "open", "body": None, "comments": 0, "labels": [],
-            "user": None, "html_url": "u", "repository_url": "https://api.github.com/repos/o/r"}
+    bare = {
+        "number": 1,
+        "title": "T",
+        "state": "open",
+        "body": None,
+        "comments": 0,
+        "labels": [],
+        "user": None,
+        "html_url": "u",
+        "repository_url": "https://api.github.com/repos/o/r",
+    }
     text = render_issues(search_result([bare]), kind="issue", sort="best", order="desc", page=1, limit=20)
     assert "1. T — issue #1 · open" in text
     assert "opened by ?" in text
@@ -219,11 +262,23 @@ def test_long_body_in_search_results_is_clipped():
 
 def test_issue_detail_rendering():
     result = {
-        "owner": "o", "repo": "r", "number": 7, "title": "Crash on start", "state": "closed",
-        "user": "alice", "created_at": "2026-01-02T03:04:05Z", "updated_at": "2026-02-03T04:05:06Z",
-        "closed_at": None, "labels": ["bug", "crash"], "comments": 3,
+        "owner": "o",
+        "repo": "r",
+        "number": 7,
+        "title": "Crash on start",
+        "state": "closed",
+        "user": "alice",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-02-03T04:05:06Z",
+        "closed_at": None,
+        "labels": ["bug", "crash"],
+        "comments": 3,
         "html_url": "https://github.com/o/r/issues/7",
-        "body": {"total_lines": 2, "lines": ["steps to reproduce", "more detail"], "truncated": False},
+        "body": {
+            "total_lines": 2,
+            "lines": ["steps to reproduce", "more detail"],
+            "truncated": False,
+        },
     }
     text = render_issue(result, "issue")
     assert text == (
@@ -239,8 +294,17 @@ def test_issue_detail_rendering():
 
 def test_issue_detail_with_truncated_body_and_empty_body():
     result = {
-        "owner": "o", "repo": "r", "number": 1, "title": "T", "state": "open", "user": "u",
-        "created_at": "", "updated_at": "", "closed_at": None, "labels": [], "comments": 0,
+        "owner": "o",
+        "repo": "r",
+        "number": 1,
+        "title": "T",
+        "state": "open",
+        "user": "u",
+        "created_at": "",
+        "updated_at": "",
+        "closed_at": None,
+        "labels": [],
+        "comments": 0,
         "html_url": "h",
         "body": {"total_lines": 150, "lines": ["a", "b"], "truncated": True},
     }
@@ -282,7 +346,10 @@ async def test_tool_logic_get_pull_request_uses_the_pulls_endpoint():
 
 @pytest.mark.anyio
 async def test_tool_logic_maps_github_errors_to_tool_errors():
-    table = {REPO: public, ISSUE: lambda request: httpx.Response(500, json={"message": "boom"})}
+    table = {
+        REPO: public,
+        ISSUE: lambda request: httpx.Response(500, json={"message": "boom"}),
+    }
     with pytest.raises(ToolError, match="HTTP 500"):
         async with FakeGitHub(routes(table)).client() as client:
             await get_issue(AppContext(client=client, has_token=True), "o", "r", 7)

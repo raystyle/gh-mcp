@@ -16,11 +16,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field
 
-from . import __version__
+from . import __version__, observe
 from .github import (
     DEFAULT_LIMIT,
-    MAX_LINES,
     MAX_LIMIT,
+    MAX_LINES,
     MAX_QUERY_LENGTH,
     CommitSort,
     GitHubClient,
@@ -30,16 +30,20 @@ from .github import (
     Order,
     RepoSort,
 )
+from .graph_store import GraphStore, StoreError
+from .graphify_tools import (
+    DATA_DIR_ENV,
+    GraphifyError,
+    graph_build,
+    graph_list,
+    graph_query,
+)
 from .render import code as render_code
 from .render import commits as render_commits
 from .render import file_contents as render_file_contents
 from .render import issue as render_issue
 from .render import issues as render_issues
 from .render import repositories as render_repositories
-
-from . import observe
-from .graph_store import GraphStore, StoreError
-from .graphify_tools import DATA_DIR_ENV, GraphifyError, graph_build, graph_list, graph_query
 
 SERVER_NAME = "gh-mcp"
 TOKEN_ENV_VARS = ("GITHUB_PAT", "GITHUB_TOKEN")
@@ -58,14 +62,39 @@ turns it into a queryable knowledge graph; ask `graph_query` questions against t
 returned handle, and `graph_list` recalls what is already built. All tools serve public
 repositories only."""
 
-Limit = Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Maximum number of results to return (1–50).")]
+Limit = Annotated[
+    int,
+    Field(ge=1, le=MAX_LIMIT, description="Maximum number of results to return (1–50)."),
+]
 Page = Annotated[int, Field(ge=1, description="1-based page of results; start at 1.")]
-Owner = Annotated[str, Field(min_length=1, max_length=100, description="Repository owner: a user or organization name.")]
+Owner = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=100,
+        description="Repository owner: a user or organization name.",
+    ),
+]
 Repo = Annotated[str, Field(min_length=1, max_length=100, description="Repository name.")]
 IssueNumber = Annotated[int, Field(ge=1, description="Issue or pull request number, as shown in its URL.")]
-Path = Annotated[str, Field(max_length=1000, description="File or directory path. Empty lists the repository root.")]
-Ref = Annotated[str | None, Field(max_length=200, description="Branch, tag or commit SHA. Defaults to the default branch.")]
-StartLine = Annotated[int, Field(ge=1, description="First line to return (1-based). Ignored for directories.")]
+Path = Annotated[
+    str,
+    Field(
+        max_length=1000,
+        description="File or directory path. Empty lists the repository root.",
+    ),
+]
+Ref = Annotated[
+    str | None,
+    Field(
+        max_length=200,
+        description="Branch, tag or commit SHA. Defaults to the default branch.",
+    ),
+]
+StartLine = Annotated[
+    int,
+    Field(ge=1, description="First line to return (1-based). Ignored for directories."),
+]
 EndLine = Annotated[
     int | None,
     Field(description=f"Last line to return, inclusive. At most {MAX_LINES} lines are returned per call. Ignored for directories."),
@@ -94,6 +123,7 @@ def _require_store(app: AppContext) -> GraphStore:
             f"Set {DATA_DIR_ENV} to a writable path and restart the MCP server."
         )
     return app.store
+
 
 NO_TOKEN_FOR_CODE = (
     "Code search needs a GitHub token: GitHub returns 401 without one. "
@@ -221,7 +251,13 @@ async def get_file_contents(
     """Logic behind the ``get_file_contents`` tool. Returns markdown text."""
     try:
         result = await app.client.get_file_contents(
-            owner, repo, path=path, ref=ref, recursive=recursive, start_line=start_line, end_line=end_line
+            owner,
+            repo,
+            path=path,
+            ref=ref,
+            recursive=recursive,
+            start_line=start_line,
+            end_line=end_line,
         )
     except GitHubError as exc:
         raise ToolError(str(exc)) from exc
@@ -259,7 +295,12 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
             if store is not None:
                 store.close()
 
-    server = MCPServer(name=SERVER_NAME, version=__version__, instructions=INSTRUCTIONS, lifespan=lifespan)
+    server = MCPServer(
+        name=SERVER_NAME,
+        version=__version__,
+        instructions=INSTRUCTIONS,
+        lifespan=lifespan,
+    )
 
     @server.tool(name="search_repositories", annotations=READ_ONLY, structured_output=False)
     async def _tool_search_repositories(
@@ -278,9 +319,7 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         page: Page = 1,
     ) -> str:
         """Search public GitHub repositories by keyword and qualifiers. Results are always restricted to public repositories."""
-        return await search_repositories(
-            _app(ctx), query, sort=sort, order=order, limit=limit, page=page
-        )
+        return await search_repositories(_app(ctx), query, sort=sort, order=order, limit=limit, page=page)
 
     @server.tool(name="search_code", annotations=READ_ONLY, structured_output=False)
     async def _tool_search_code(
@@ -308,7 +347,8 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
                 max_length=MAX_QUERY_LENGTH,
                 description=(
                     "Commit search text with optional GitHub qualifiers, e.g. `fix memory leak author:torvalds "
-                    "repo:rust-lang/rust` or `merge branch language:go`. Some qualifiers-only queries are refused by GitHub; include at least one search word to be safe."
+                    "repo:rust-lang/rust` or `merge branch language:go`. Some qualifiers-only queries are refused "
+                    "by GitHub; include at least one search word to be safe."
                 ),
             ),
         ],
@@ -329,14 +369,24 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         path: Path = "",
         ref: Ref = None,
         recursive: Annotated[
-            bool, Field(description="For a directory: show its whole subtree instead of a single level.")
+            bool,
+            Field(description="For a directory: show its whole subtree instead of a single level."),
         ] = False,
         start_line: StartLine = 1,
         end_line: EndLine = None,
     ) -> str:
-        """Read a text file, list a directory, or show a repository's tree, in a public GitHub repository. Use it after a search to open what you found."""
+        """Read a text file, list a directory, or show a repository's tree, in a public GitHub repository.
+
+        Use it after a search to open what you found."""
         return await get_file_contents(
-            _app(ctx), owner, repo, path=path, ref=ref, recursive=recursive, start_line=start_line, end_line=end_line
+            _app(ctx),
+            owner,
+            repo,
+            path=path,
+            ref=ref,
+            recursive=recursive,
+            start_line=start_line,
+            end_line=end_line,
         )
 
     @server.tool(name="search_issues", annotations=READ_ONLY, structured_output=False)
@@ -381,7 +431,15 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         page: Page = 1,
     ) -> str:
         """Search pull requests in public GitHub repositories. Results are always restricted to public repositories."""
-        return await search_issues(_app(ctx), query, kind="pull_request", sort=sort, order=order, limit=limit, page=page)
+        return await search_issues(
+            _app(ctx),
+            query,
+            kind="pull_request",
+            sort=sort,
+            order=order,
+            limit=limit,
+            page=page,
+        )
 
     @server.tool(name="get_issue", annotations=READ_ONLY, structured_output=False)
     async def _tool_get_issue(
@@ -413,11 +471,20 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
             Field(description="Clone the latest commit and rebuild even if a graph already exists for this repository."),
         ] = False,
     ) -> str:
-        """Build a queryable knowledge graph of a public GitHub repository: clone it, parse its code, and register the graph. Then ask questions with graph_query."""
+        """Build a queryable knowledge graph of a public GitHub repository: clone it, parse its code, register the graph.
+
+        Then ask questions with graph_query."""
         app = _app(ctx)
         store = _require_store(app)
         try:
-            return await graph_build(store, owner, repo, rebuild=rebuild, env=dict(os.environ), client=app.client)
+            return await graph_build(
+                store,
+                owner,
+                repo,
+                rebuild=rebuild,
+                env=dict(os.environ),
+                client=app.client,
+            )
         except (GraphifyError, StoreError, GitHubError) as exc:
             raise ToolError(str(exc)) from exc
 
@@ -440,7 +507,14 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
             ),
         ],
         ctx: Context,
-        budget: Annotated[int, Field(ge=100, le=10000, description="Answer size cap in tokens (default 2000).")] = 2000,
+        budget: Annotated[
+            int,
+            Field(
+                ge=100,
+                le=10000,
+                description="Answer size cap in tokens (default 2000).",
+            ),
+        ] = 2000,
         depth: Annotated[int, Field(ge=1, le=6, description="Graph traversal depth (default 2).")] = 2,
     ) -> str:
         """Answer a question about a built graph by traversing it, instead of grepping the repository."""
@@ -465,7 +539,10 @@ def main(argv: list[str] | None = None) -> None:
         print(__version__)
         return
     if args:
-        print(f"usage: {SERVER_NAME} [--version]  (speaks MCP over stdio)", file=sys.stderr)
+        print(
+            f"usage: {SERVER_NAME} [--version]  (speaks MCP over stdio)",
+            file=sys.stderr,
+        )
         raise SystemExit(2)
     # httpx logs every request at INFO; that only clutters the client's log.
     logging.getLogger("httpx").setLevel(logging.WARNING)

@@ -8,17 +8,15 @@ import queue
 import subprocess
 import sys
 import threading
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
-from fake_github import FakeGitHub, code, error, ok, repo
+from fake_github import FakeGitHub, code, error, ok
 from mcp.server.mcpserver.exceptions import ToolError
 
 from gh_mcp import __version__
-from gh_mcp.github import GitHubError
 from gh_mcp.server import AppContext, create_server, search_code, search_repositories
-
 
 # ---------- tool catalogue ----------
 
@@ -28,9 +26,17 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
     tools = {tool.name: tool for tool in await create_server(env={}).list_tools()}
 
     assert sorted(tools) == [
-        "get_file_contents", "get_issue", "get_pull_request",
-        "graph_build", "graph_list", "graph_query",
-        "search_code", "search_commits", "search_issues", "search_pull_requests", "search_repositories",
+        "get_file_contents",
+        "get_issue",
+        "get_pull_request",
+        "graph_build",
+        "graph_list",
+        "graph_query",
+        "search_code",
+        "search_commits",
+        "search_issues",
+        "search_pull_requests",
+        "search_repositories",
     ]
     for tool in tools.values():
         annotations = tool.annotations
@@ -38,8 +44,16 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
         assert tool.description and tool.description.strip()
 
     # GitHub-facing tools are read-only; the graph tools write locally (clones, graphs).
-    for name in ("get_file_contents", "get_issue", "get_pull_request", "search_code", "search_commits",
-                 "search_issues", "search_pull_requests", "search_repositories"):
+    for name in (
+        "get_file_contents",
+        "get_issue",
+        "get_pull_request",
+        "search_code",
+        "search_commits",
+        "search_issues",
+        "search_pull_requests",
+        "search_repositories",
+    ):
         assert tools[name].annotations is not None and tools[name].annotations.read_only_hint is True, name
     for name in ("graph_build", "graph_list", "graph_query"):
         assert tools[name].annotations is not None and tools[name].annotations.read_only_hint is False, name
@@ -51,25 +65,54 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
     assert code_schema["properties"]["limit"]["maximum"] == 50
 
     commit_schema = tools["search_commits"].input_schema
-    assert sorted(commit_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
+    assert sorted(commit_schema["properties"]) == [
+        "limit",
+        "order",
+        "page",
+        "query",
+        "sort",
+    ]
 
     build_schema = tools["graph_build"].input_schema
     assert sorted(build_schema["properties"]) == ["owner", "rebuild", "repo"]
     assert build_schema["required"] == ["owner", "repo"]
 
     query_schema = tools["graph_query"].input_schema
-    assert sorted(query_schema["properties"]) == ["budget", "depth", "handle", "question"]
+    assert sorted(query_schema["properties"]) == [
+        "budget",
+        "depth",
+        "handle",
+        "question",
+    ]
     assert query_schema["required"] == ["handle", "question"]
 
     assert tools["graph_list"].input_schema["properties"] == {}
 
     repo_schema = tools["search_repositories"].input_schema
-    assert sorted(repo_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
+    assert sorted(repo_schema["properties"]) == [
+        "limit",
+        "order",
+        "page",
+        "query",
+        "sort",
+    ]
 
     issue_schema = tools["search_issues"].input_schema
-    assert sorted(issue_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
+    assert sorted(issue_schema["properties"]) == [
+        "limit",
+        "order",
+        "page",
+        "query",
+        "sort",
+    ]
     pull_schema = tools["search_pull_requests"].input_schema
-    assert sorted(pull_schema["properties"]) == ["limit", "order", "page", "query", "sort"]
+    assert sorted(pull_schema["properties"]) == [
+        "limit",
+        "order",
+        "page",
+        "query",
+        "sort",
+    ]
 
     get_issue_schema = tools["get_issue"].input_schema
     assert sorted(get_issue_schema["properties"]) == ["issue_number", "owner", "repo"]
@@ -81,7 +124,13 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
 
     file_schema = tools["get_file_contents"].input_schema
     assert sorted(file_schema["properties"]) == [
-        "end_line", "owner", "path", "recursive", "ref", "repo", "start_line"
+        "end_line",
+        "owner",
+        "path",
+        "recursive",
+        "ref",
+        "repo",
+        "start_line",
     ]
     assert file_schema["required"] == ["owner", "repo"]
 
@@ -128,9 +177,12 @@ class ServerProcess:
             env=env,
         )
         self._lines: queue.Queue[str] = queue.Queue()
-        threading.Thread(target=lambda: [self._lines.put(line) for line in self.proc.stdout], daemon=True).start()
+        threading.Thread(
+            target=lambda: [self._lines.put(line) for line in self.proc.stdout],
+            daemon=True,
+        ).start()
 
-    def __enter__(self) -> ServerProcess:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -146,7 +198,14 @@ class ServerProcess:
         self.proc.stdin.flush()
 
     def rpc(self, request_id: int, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": method,
+                "params": params or {},
+            }
+        )
         while True:
             message = json.loads(self._lines.get(timeout=60))
             if message.get("id") == request_id:
@@ -160,17 +219,32 @@ def token_free_env() -> dict[str, str]:
 
 def test_stdio_handshake_tool_list_and_token_guidance():
     with ServerProcess(token_free_env()) as server:
-        init = server.rpc(1, "initialize", {
-            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+        init = server.rpc(
+            1,
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        )
         assert init["serverInfo"] == {"name": "gh-mcp", "version": __version__}
         assert init["protocolVersion"]
         server.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
         tools = {tool["name"]: tool for tool in server.rpc(2, "tools/list")["tools"]}
         assert sorted(tools) == [
-            "get_file_contents", "get_issue", "get_pull_request",
-            "graph_build", "graph_list", "graph_query",
-            "search_code", "search_commits", "search_issues", "search_pull_requests", "search_repositories",
+            "get_file_contents",
+            "get_issue",
+            "get_pull_request",
+            "graph_build",
+            "graph_list",
+            "graph_query",
+            "search_code",
+            "search_commits",
+            "search_issues",
+            "search_pull_requests",
+            "search_repositories",
         ]
         assert tools["search_repositories"]["annotations"]["readOnlyHint"] is True
 
@@ -183,7 +257,11 @@ def test_stdio_handshake_tool_list_and_token_guidance():
 
 def test_version_flag_prints_version_and_exits():
     completed = subprocess.run(
-        [sys.executable, "-m", "gh_mcp", "--version"], capture_output=True, text=True, encoding="utf-8"
+        [sys.executable, "-m", "gh_mcp", "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
     assert completed.returncode == 0
     assert completed.stdout.strip() == __version__

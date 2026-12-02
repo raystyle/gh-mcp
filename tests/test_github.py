@@ -9,12 +9,17 @@ import httpx
 import pytest
 from fake_github import FakeGitHub, code, commit, error, ok, repo
 
-from gh_mcp.github import MAX_LIMIT, MAX_QUERY_LENGTH, GitHubClient, GitHubError, _public_query
+from gh_mcp.github import (
+    MAX_LIMIT,
+    MAX_QUERY_LENGTH,
+    GitHubError,
+    _public_query,
+)
 from gh_mcp.server import TOKEN_ENV_VARS, token_from_env
 
 
 def params_of(request: httpx.Request) -> dict[str, str]:
-    return {key: value for key, value in request.url.params.multi_items()}
+    return dict(request.url.params.multi_items())
 
 
 # ---------- request building ----------
@@ -28,7 +33,11 @@ async def test_repository_search_adds_is_public_and_default_paging():
 
     (request,) = fake.requests
     assert request.url.path == "/search/repositories"
-    assert params_of(request) == {"q": "mcp server is:public", "per_page": "20", "page": "1"}
+    assert params_of(request) == {
+        "q": "mcp server is:public",
+        "per_page": "20",
+        "page": "1",
+    }
     assert request.headers["Authorization"] == "Bearer tok"
     assert request.headers["Accept"] == "application/vnd.github+json"
     assert result["total_count"] == 25
@@ -41,7 +50,13 @@ async def test_repository_search_sends_sort_and_order_only_when_asked():
     async with fake.client() as client:
         await client.search_repositories("x", sort="stars", order="asc", limit=5, page=3)
 
-    assert params_of(fake.requests[0]) == {"q": "x is:public", "per_page": "5", "page": "3", "sort": "stars", "order": "asc"}
+    assert params_of(fake.requests[0]) == {
+        "q": "x is:public",
+        "per_page": "5",
+        "page": "3",
+        "sort": "stars",
+        "order": "asc",
+    }
 
 
 @pytest.mark.parametrize("query", ["foo IS:Public", "is:public foo", "foo is:public"])
@@ -57,7 +72,11 @@ async def test_code_search_requests_text_matches_and_keeps_query_as_is():
 
     (request,) = fake.requests
     assert request.url.path == "/search/code"
-    assert params_of(request) == {"q": "O_NOFOLLOW language:python", "per_page": "2", "page": "2"}
+    assert params_of(request) == {
+        "q": "O_NOFOLLOW language:python",
+        "per_page": "2",
+        "page": "2",
+    }
     assert request.headers["Accept"] == "application/vnd.github.text-match+json"
     assert result["total_count"] == 3
 
@@ -76,14 +95,24 @@ async def test_no_authorization_header_without_token():
 @pytest.mark.anyio
 async def test_commit_search_adds_is_public_and_drops_private_items():
     fake = FakeGitHub(
-        lambda request: ok([commit("a" * 40, "public/repo"), commit("b" * 40, "secret/repo", private=True)], total=9)
+        lambda request: ok(
+            [
+                commit("a" * 40, "public/repo"),
+                commit("b" * 40, "secret/repo", private=True),
+            ],
+            total=9,
+        )
     )
     async with fake.client() as client:
         result = await client.search_commits("fix race")
 
     (request,) = fake.requests
     assert request.url.path == "/search/commits"
-    assert params_of(request) == {"q": "fix race is:public", "per_page": "20", "page": "1"}
+    assert params_of(request) == {
+        "q": "fix race is:public",
+        "per_page": "20",
+        "page": "1",
+    }
     assert request.headers["Accept"] == "application/vnd.github.text-match+json"
     assert result["hidden_private"] == 1
     assert [item["repository"]["full_name"] for item in result["items"]] == ["public/repo"]
@@ -96,7 +125,11 @@ async def test_commit_search_sends_sort_and_order_only_when_asked():
         await client.search_commits("x", sort="author-date", order="asc", limit=5, page=2)
 
     assert params_of(fake.requests[0]) == {
-        "q": "x is:public", "per_page": "5", "page": "2", "sort": "author-date", "order": "asc",
+        "q": "x is:public",
+        "per_page": "5",
+        "page": "2",
+        "sort": "author-date",
+        "order": "asc",
     }
 
 
@@ -188,14 +221,20 @@ async def test_invalid_token_is_reported_as_such():
 async def test_retry_after_is_turned_into_a_wait_hint(status: int):
     fake = FakeGitHub(lambda request: error(status, "secondary rate limit", {"retry-after": "7"}))
     async with fake.client() as client:
-        with pytest.raises(GitHubError, match=r"rate limit reached \(HTTP %d\)\. Retry in 7 s\." % status):
+        with pytest.raises(GitHubError, match=rf"rate limit reached \(HTTP {status}\)\. Retry in 7 s\."):
             await client.search_repositories("x")
 
 
 @pytest.mark.anyio
 async def test_primary_rate_limit_reports_time_until_reset():
     reset = int(time.time()) + 90
-    fake = FakeGitHub(lambda request: error(403, "API rate limit exceeded", {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)}))
+    fake = FakeGitHub(
+        lambda request: error(
+            403,
+            "API rate limit exceeded",
+            {"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(reset)},
+        )
+    )
     async with fake.client() as client:
         with pytest.raises(GitHubError, match=re.escape("Retry in 1 min ")):
             await client.search_code("x")
@@ -205,7 +244,10 @@ async def test_primary_rate_limit_reports_time_until_reset():
 async def test_forbidden_without_rate_limit_keeps_githubs_message():
     fake = FakeGitHub(lambda request: error(403, "Resource not accessible by integration"))
     async with fake.client() as client:
-        with pytest.raises(GitHubError, match="HTTP 403 for /search/repositories: Resource not accessible"):
+        with pytest.raises(
+            GitHubError,
+            match="HTTP 403 for /search/repositories: Resource not accessible",
+        ):
             await client.search_repositories("x")
 
 
@@ -214,7 +256,7 @@ async def test_validation_failure_includes_githubs_details():
     body = {"errors": [{"message": "The search is longer than 256 characters."}]}
     fake = FakeGitHub(lambda request: error(422, "Validation Failed", **body))
     async with fake.client() as client:
-        with pytest.raises(GitHubError, match="Validation Failed.*longer than 256"):
+        with pytest.raises(GitHubError, match=r"Validation Failed.*longer than 256"):
             await client.search_code("q")
 
 

@@ -39,7 +39,12 @@ def repo(full_name: str, private: bool = False, **extra: Any) -> dict[str, Any]:
     }
 
 
-def code(path: str, full_name: str = "owner/repo", private: bool = False, fragment: str = "x = 1") -> dict[str, Any]:
+def code(
+    path: str,
+    full_name: str = "owner/repo",
+    private: bool = False,
+    fragment: str = "x = 1",
+) -> dict[str, Any]:
     return {
         "path": path,
         "html_url": f"https://github.com/{full_name}/blob/abc123/{path}",
@@ -50,7 +55,12 @@ def code(path: str, full_name: str = "owner/repo", private: bool = False, fragme
 
 def ok(items: list[dict[str, Any]], total: int | None = None, incomplete: bool = False) -> httpx.Response:
     return httpx.Response(
-        200, json={"total_count": len(items) if total is None else total, "incomplete_results": incomplete, "items": items}
+        200,
+        json={
+            "total_count": len(items) if total is None else total,
+            "incomplete_results": incomplete,
+            "items": items,
+        },
     )
 
 
@@ -125,7 +135,12 @@ def _raw(text: str | bytes) -> bytes:
 
 
 def file_entry(
-    path: str, text: str | bytes = "hello\n", *, sha: str = "f" * 40, size: int | None = None, encoding: str | None = "base64"
+    path: str,
+    text: str | bytes = "hello\n",
+    *,
+    sha: str = "f" * 40,
+    size: int | None = None,
+    encoding: str | None = "base64",
 ) -> dict[str, Any]:
     """A `/repos/{}/contents/{path}` response for a file."""
     raw = _raw(text)
@@ -142,13 +157,23 @@ def file_entry(
 
 def entry(name: str, path: str | None = None, kind: str = "dir", size: int = 0, **extra: Any) -> dict[str, Any]:
     """One element of a directory listing."""
-    return {"name": name, "path": path if path is not None else name, "type": kind, "size": size, **extra}
+    return {
+        "name": name,
+        "path": path if path is not None else name,
+        "type": kind,
+        "size": size,
+        **extra,
+    }
 
 
 def tree(*paths: str, truncated: bool = False) -> httpx.Response:
     """A recursive Git Trees response; a path ending in `/` becomes a directory."""
     items = [
-        {"path": p.rstrip("/"), "type": "tree" if p.endswith("/") else "blob", "size": None if p.endswith("/") else 10}
+        {
+            "path": p.rstrip("/"),
+            "type": "tree" if p.endswith("/") else "blob",
+            "size": None if p.endswith("/") else 10,
+        }
         for p in paths
     ]
     return httpx.Response(200, json={"sha": "t" * 40, "truncated": truncated, "tree": items})

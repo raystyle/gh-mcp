@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 from fake_github import FakeGitHub, ok, repo
 
@@ -18,16 +16,24 @@ from gh_mcp.graphify_tools import (
 
 
 def record(**overrides: str | float) -> GraphRecord:
-    fields: dict[str, str | float] = dict(
-        handle="graph_a3f9x2mq", owner="owner", repo="repo",
-        repo_dir="/data/repos/owner/repo", graph_path="/data/repos/owner/repo/graphify-out/graph.json",
-        commit="a" * 40, built_at=1_800_000_000.0,
-    )
+    fields: dict[str, str | float] = {
+        "handle": "graph_a3f9x2mq",
+        "owner": "owner",
+        "repo": "repo",
+        "repo_dir": "/data/repos/owner/repo",
+        "graph_path": "/data/repos/owner/repo/graphify-out/graph.json",
+        "commit": "a" * 40,
+        "built_at": 1_800_000_000.0,
+    }
     fields.update(overrides)
     return GraphRecord(
-        handle=str(fields["handle"]), owner=str(fields["owner"]), repo=str(fields["repo"]),
-        repo_dir=str(fields["repo_dir"]), graph_path=str(fields["graph_path"]),
-        commit=str(fields["commit"]), built_at=float(fields["built_at"]),
+        handle=str(fields["handle"]),
+        owner=str(fields["owner"]),
+        repo=str(fields["repo"]),
+        repo_dir=str(fields["repo_dir"]),
+        graph_path=str(fields["graph_path"]),
+        commit=str(fields["commit"]),
+        built_at=float(fields["built_at"]),
     )
 
 
@@ -63,7 +69,10 @@ def test_minted_handle_shape():
 
 
 def test_summary_and_describe_lines():
-    graph = {"nodes": [{"community": 1}, {"community": 1}, {"community": 2}], "edges": [{}, {}, {}, {}]}
+    graph = {
+        "nodes": [{"community": 1}, {"community": 1}, {"community": 2}],
+        "edges": [{}, {}, {}, {}],
+    }
     text = summary_payload(record(), graph)
     assert "graph_a3f9x2mq  owner/repo@aaaaaaaaaa" in text
     assert "3 nodes, 4 edges" in text
@@ -145,7 +154,8 @@ async def test_graph_build_full_flow(tmp_path, fake_run, monkeypatch):
     import gh_mcp.github as gh
 
     monkeypatch.setattr(
-        gh.GitHubClient, "require_public",
+        gh.GitHubClient,
+        "require_public",
         lambda self, owner, repo: _async_ok({"private": False, "default_branch": "main"}),
     )
 
@@ -159,7 +169,13 @@ async def test_graph_build_full_flow(tmp_path, fake_run, monkeypatch):
     graph_dir.mkdir(parents=True)
     (graph_dir / "graph.json").write_text('{"nodes": [{"community": 1}], "edges": []}', encoding="utf-8")
 
-    result = await graph_build(store, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)}, client=fake_client)
+    result = await graph_build(
+        store,
+        "owner",
+        "repo",
+        env={"GH_MCP_DATA_DIR": str(tmp_path)},
+        client=fake_client,
+    )
     assert "owner/repo@ffffffffff" in result
     assert "1 nodes, 0 edges" in result
 
@@ -193,9 +209,16 @@ async def test_graph_build_refuses_private_repository(tmp_path, fake_run, monkey
     script(("clone",), out="should not run")
 
     from gh_mcp.github import GitHubError as GHError
+
     fake = FakeGitHub(lambda request: ok([repo("owner/repo")]))
     with pytest.raises(GHError, match="not a public repository"):
-        await graph_build(store, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)}, client=fake.client("tok"))
+        await graph_build(
+            store,
+            "owner",
+            "repo",
+            env={"GH_MCP_DATA_DIR": str(tmp_path)},
+            client=fake.client("tok"),
+        )
     assert calls == []  # no clone, no extract
     store.close()
 
@@ -218,7 +241,12 @@ async def test_graph_build_returns_existing_without_clone(tmp_path, fake_run, mo
     graph_dir.mkdir(parents=True)
     (graph_dir / "graph.json").write_text('{"nodes": [], "edges": [{}, {}]}', encoding="utf-8")
     store = GraphStore(tmp_path / "graphs.db")
-    store.put(record(repo_dir=str(tmp_path / "repos/owner/repo"), graph_path=str(graph_dir / "graph.json")))
+    store.put(
+        record(
+            repo_dir=str(tmp_path / "repos/owner/repo"),
+            graph_path=str(graph_dir / "graph.json"),
+        )
+    )
 
     result = await graph_build(store, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
     assert "already built" in result
@@ -240,7 +268,14 @@ async def test_graph_query_passes_handle_graph_budget_depth(fake_run, tmp_path, 
     result = await graph_query(store, "graph_a3f9x2mq", "how does X connect to Y", budget=500, depth=3)
     assert "FastAPI" in result
     query_call = next(c for c in calls if c[1:2] == ["query"])
-    assert query_call[-6:] == ["--graph", str(graph_file), "--budget", "500", "--depth", "3"]
+    assert query_call[-6:] == [
+        "--graph",
+        str(graph_file),
+        "--budget",
+        "500",
+        "--depth",
+        "3",
+    ]
     assert "graph_a3f9x2mq" not in result  # handle is not echoed
     store.close()
 

@@ -75,9 +75,14 @@ async def _run(argv: list[str], timeout: float, cwd: Path | None = None) -> tupl
     except TimeoutError:
         process.kill()
         await process.wait()
-        raise GraphifyError(f"`{argv[0]} …` did not finish within {timeout:.0f} s and was stopped. "
-                            "Try a smaller repository, or raise the timeout.")
-    return process.returncode or 0, stdout.decode("utf-8", "replace").strip(), stderr.decode("utf-8", "replace").strip()
+        raise GraphifyError(
+            f"`{argv[0]} …` did not finish within {timeout:.0f} s and was stopped. Try a smaller repository, or raise the timeout."
+        ) from None
+    return (
+        process.returncode or 0,
+        stdout.decode("utf-8", "replace").strip(),
+        stderr.decode("utf-8", "replace").strip(),
+    )
 
 
 async def graph_build(
@@ -116,7 +121,14 @@ async def graph_build(
     if not repo_dir.exists():
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
         code, out, err = await _run(
-            ["git", "clone", "--depth", "1", f"https://github.com/{owner}/{repo}.git", str(repo_dir)],
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                f"https://github.com/{owner}/{repo}.git",
+                str(repo_dir),
+            ],
             timeout=BUILD_TIMEOUT,
         )
         if code != 0:
@@ -134,9 +146,13 @@ async def graph_build(
         raise GraphifyError(f"Could not read the cloned commit of {owner}/{repo}: {err or out}")
 
     record = GraphRecord(
-        handle=store.mint_handle(), owner=owner, repo=repo,
-        repo_dir=str(repo_dir), graph_path=str(graph_path),
-        commit=out.strip(), built_at=time.time(),
+        handle=store.mint_handle(),
+        owner=owner,
+        repo=repo,
+        repo_dir=str(repo_dir),
+        graph_path=str(graph_path),
+        commit=out.strip(),
+        built_at=time.time(),
     )
     store.put(record)
     return summary_payload(record, _read_graph(record))
@@ -172,7 +188,17 @@ async def graph_query(
         raise GraphifyError(_install_hint())
 
     code, out, err = await _run(
-        [*command, "query", question, "--graph", record.graph_path, "--budget", str(budget), "--depth", str(depth)],
+        [
+            *command,
+            "query",
+            question,
+            "--graph",
+            record.graph_path,
+            "--budget",
+            str(budget),
+            "--depth",
+            str(depth),
+        ],
         timeout=QUERY_TIMEOUT,
     )
     if out:
@@ -187,7 +213,9 @@ def graph_list(store: GraphStore) -> str:
     records = store.list_all()
     if not records:
         return "No graphs have been built yet. Build one with graph_build, passing owner and repo.\n"
-    return "\n".join(
-        f"{index}. {record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}"
-        for index, record in enumerate(records, start=1)
-    ) + "\n"
+    return (
+        "\n".join(
+            f"{index}. {record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}" for index, record in enumerate(records, start=1)
+        )
+        + "\n"
+    )

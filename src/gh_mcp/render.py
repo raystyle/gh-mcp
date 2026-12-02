@@ -78,7 +78,10 @@ def _fragments(item: dict[str, Any]) -> list[str]:
 
 def code(result: dict[str, Any], *, page: int, limit: int) -> str:
     items: list[dict[str, Any]] = result["items"]
-    lines = [f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} code results in public repositories for: `{result['query']}`"]
+    lines = [
+        f"Showing {_window(page, len(items), limit)} of {result['total_count']:,} code results"
+        f" in public repositories for: `{result['query']}`"
+    ]
     if result.get("incomplete_results") and result["items"]:
         lines.append("GitHub reports this result set may be incomplete.")
     if not items:
@@ -212,7 +215,10 @@ def _at(result: dict[str, Any]) -> str:
 
 
 def directory(result: dict[str, Any]) -> str:
-    entries = sorted(result["entries"], key=lambda entry: (entry["type"] != "dir", entry["name"].lower()))
+    entries = sorted(
+        result["entries"],
+        key=lambda entry: (entry["type"] != "dir", entry["name"].lower()),
+    )
     dirs = sum(1 for entry in entries if entry["type"] == "dir")
     files = len(entries) - dirs
     where = f"`{result['path']}/`" if result["path"] else "`/`"
@@ -281,10 +287,7 @@ def tree(result: dict[str, Any]) -> str:
 
 
 def file(result: dict[str, Any]) -> str:
-    header = (
-        f"{_at(result)} — file `{result['path']}`: "
-        f"{_count(result['total_lines'], 'line')}, {human_size(result['size'])}"
-    )
+    header = f"{_at(result)} — file `{result['path']}`: {_count(result['total_lines'], 'line')}, {human_size(result['size'])}"
     if result.get("sha"):
         header += f", blob {result['sha'][:12]}"
     lines = [header]

@@ -70,17 +70,20 @@ class GraphStore:
             self._conn.execute(
                 "INSERT OR REPLACE INTO graphs VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
-                    record.handle, record.owner, record.repo,
-                    record.repo_dir, record.graph_path, record.commit, record.built_at,
+                    record.handle,
+                    record.owner,
+                    record.repo,
+                    record.repo_dir,
+                    record.graph_path,
+                    record.commit,
+                    record.built_at,
                 ),
             )
 
     def get(self, handle: str) -> GraphRecord:
         row = self._conn.execute("SELECT * FROM graphs WHERE handle = ?", (handle,)).fetchone()
         if row is None:
-            raise StoreError(
-                f"No graph is registered under handle `{handle}`. Call graph_list to see what exists."
-            )
+            raise StoreError(f"No graph is registered under handle `{handle}`. Call graph_list to see what exists.")
         return self._row_to_record(row)
 
     def find(self, owner: str, repo: str) -> GraphRecord | None:
@@ -97,9 +100,13 @@ class GraphStore:
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> GraphRecord:
         return GraphRecord(
-            handle=row["handle"], owner=row["owner"], repo=row["repo"],
-            repo_dir=row["repo_dir"], graph_path=row["graph_path"],
-            commit=row["commit"], built_at=row["built_at"],
+            handle=row["handle"],
+            owner=row["owner"],
+            repo=row["repo"],
+            repo_dir=row["repo_dir"],
+            graph_path=row["graph_path"],
+            commit=row["commit"],
+            built_at=row["built_at"],
         )
 
 

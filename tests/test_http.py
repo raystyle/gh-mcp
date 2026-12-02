@@ -16,7 +16,7 @@ ENV = {"GITHUB_PAT": "test-token"}
 
 
 def _install_fake_github(monkeypatch: pytest.MonkeyPatch, fake: FakeGitHub) -> None:
-    monkeypatch.setattr(gh_mcp.server, "GitHubClient", lambda token: fake.client(token))
+    monkeypatch.setattr(gh_mcp.server, "GitHubClient", fake.client)
 
 
 def _mcp_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -47,11 +47,7 @@ def _post_initialize(client: TestClient, headers: dict[str, str]) -> Any:
 
 def _json_rpc(response: Any) -> dict[str, Any]:
     if response.headers.get("content-type", "").startswith("text/event-stream"):
-        events = [
-            json.loads(line.removeprefix("data: "))
-            for line in response.text.splitlines()
-            if line.startswith("data: ")
-        ]
+        events = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: ")]
         return events[0]
     return json.loads(response.text)
 
@@ -106,13 +102,25 @@ def test_initialize_list_tools_call_tool(monkeypatch: pytest.MonkeyPatch):
         assert "mcp-session-id" not in response.headers  # stateless: no session tracking
 
         listed = _json_rpc(
-            client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=_mcp_headers(auth))
+            client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                headers=_mcp_headers(auth),
+            )
         )
         tool_names = {tool["name"] for tool in listed["result"]["tools"]}
         assert tool_names == {
-            "get_file_contents", "get_issue", "get_pull_request",
-            "graph_build", "graph_list", "graph_query",
-            "search_code", "search_commits", "search_issues", "search_pull_requests", "search_repositories",
+            "get_file_contents",
+            "get_issue",
+            "get_pull_request",
+            "graph_build",
+            "graph_list",
+            "graph_query",
+            "search_code",
+            "search_commits",
+            "search_issues",
+            "search_pull_requests",
+            "search_repositories",
         }
 
         called = _json_rpc(
@@ -122,7 +130,10 @@ def test_initialize_list_tools_call_tool(monkeypatch: pytest.MonkeyPatch):
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "tools/call",
-                    "params": {"name": "search_repositories", "arguments": {"query": "mcp server", "limit": 5}},
+                    "params": {
+                        "name": "search_repositories",
+                        "arguments": {"query": "mcp server", "limit": 5},
+                    },
                 },
                 headers=_mcp_headers(auth),
             )

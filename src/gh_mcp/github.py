@@ -11,7 +11,7 @@ import asyncio
 import base64
 import binascii
 import time
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from urllib.parse import quote
 
 import httpx
@@ -88,7 +88,7 @@ def _is_public_issue(item: dict[str, Any]) -> bool:
     # Search items carry no repository visibility flag; a repository_url outside
     # ``/repos/`` cannot happen, so treat a missing owner/repo as suspicious and drop it.
     url = str(item.get("repository_url") or "")
-    owner_repo = url.split("/repos/")[-1] if "/repos/" in url else ""
+    owner_repo = url.removeprefix("https://api.github.com/repos/") if url.startswith("https://api.github.com/repos/") else ""
     return bool(owner_repo) and "/" in owner_repo
 
 
@@ -104,7 +104,11 @@ def _body_clip(text: str) -> dict[str, Any]:
             return {"total_lines": len(lines), "lines": shown, "truncated": True}
         shown.append(line)
         used += len(line) + 1
-    return {"total_lines": len(lines), "lines": shown, "truncated": len(shown) < len(lines)}
+    return {
+        "total_lines": len(lines),
+        "lines": shown,
+        "truncated": len(shown) < len(lines),
+    }
 
 
 def _split_rate_limited(response: httpx.Response) -> tuple[bool, str]:
@@ -178,7 +182,7 @@ def _split_lines(text: str) -> list[str]:
     lines = text.split("\n")
     if lines[-1] == "":
         lines.pop()
-    return [line[:-1] if line.endswith("\r") else line for line in lines]
+    return [line.removesuffix("\r") for line in lines]
 
 
 def human_size(size: int) -> str:
@@ -218,7 +222,7 @@ class GitHubClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def __aenter__(self) -> GitHubClient:
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
@@ -338,7 +342,10 @@ class GitHubClient:
                 return await self._tree(owner, repo, path, shown_ref)
 
             contents_task = asyncio.ensure_future(
-                self._get(f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}", {"ref": ref} if ref else {})
+                self._get(
+                    f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
+                    {"ref": ref} if ref else {},
+                )
             )
             # Concurrent visibility check and content fetch: the check gates the
             # response, not the request — a private repository's contents call 404s
@@ -351,8 +358,7 @@ class GitHubClient:
                 if getattr(data_result, "status_code", None) == 404:
                     shown_ref = ref or str(info.get("default_branch") or "default branch")
                     raise GitHubError(
-                        f"Nothing found at `{path or '/'}` in {owner}/{repo} at `{shown_ref}`. "
-                        "Check the path and ref."
+                        f"Nothing found at `{path or '/'}` in {owner}/{repo} at `{shown_ref}`. Check the path and ref."
                     ) from data_result
                 raise data_result
             data = data_result
@@ -374,7 +380,14 @@ class GitHubClient:
                 for entry in data
                 if isinstance(entry, dict)
             ]
-            return {"kind": "directory", "owner": owner, "repo": repo, "ref": shown_ref, "path": path, "entries": entries}
+            return {
+                "kind": "directory",
+                "owner": owner,
+                "repo": repo,
+                "ref": shown_ref,
+                "path": path,
+                "entries": entries,
+            }
         if isinstance(data, dict) and data.get("type") == "file":
             return self._file(owner, repo, shown_ref, path, data, start_line, end_line)
         kind = data.get("type") if isinstance(data, dict) else "unknown"
@@ -394,7 +407,12 @@ class GitHubClient:
         _check_page_args(query, limit, page)
         qualifier = "is:pr" if kind == "pull_request" else "is:issue"
         qualified = _public_query(f"{query} {qualifier}")
-        params: dict[str, Any] = {"q": qualified, "per_page": limit, "page": page, "advanced_search": "true"}
+        params: dict[str, Any] = {
+            "q": qualified,
+            "per_page": limit,
+            "page": page,
+            "advanced_search": "true",
+        }
         if sort != "best":
             params["sort"] = sort
             params["order"] = order
@@ -472,8 +490,7 @@ class GitHubClient:
             f"/repos/{owner}/{repo}",
             {},
             not_found=(
-                f"Repository {owner}/{repo} was not found. It may not exist, or it may be private: "
-                "private repositories are never served."
+                f"Repository {owner}/{repo} was not found. It may not exist, or it may be private: private repositories are never served."
             ),
         )
         if info.get("private", True):  # a missing flag counts as not public
@@ -495,7 +512,13 @@ class GitHubClient:
             entry_path = str(entry.get("path") or "")
             if entry_path == path or (prefix and not entry_path.startswith(prefix)):
                 continue
-            entries.append({"path": entry_path, "type": entry.get("type"), "size": int(entry.get("size") or 0)})
+            entries.append(
+                {
+                    "path": entry_path,
+                    "type": entry.get("type"),
+                    "size": int(entry.get("size") or 0),
+                }
+            )
         if path and not entries:
             if api_truncated:
                 raise GitHubError(
@@ -553,11 +576,21 @@ class GitHubClient:
         lines = _split_lines(text)
         result["total_lines"] = len(lines)
         if not lines:
-            return {**result, "start_line": 0, "end_line": 0, "stop_reason": None, "lines": []}
+            return {
+                **result,
+                "start_line": 0,
+                "end_line": 0,
+                "stop_reason": None,
+                "lines": [],
+            }
         if start_line > len(lines):
             word = "line" if len(lines) == 1 else "lines"
             raise GitHubError(f"start_line is {start_line} but {where} has only {len(lines)} {word}.")
-        last_allowed = min(end_line if end_line is not None else len(lines), len(lines), start_line + MAX_LINES - 1)
+        last_allowed = min(
+            end_line if end_line is not None else len(lines),
+            len(lines),
+            start_line + MAX_LINES - 1,
+        )
         shown: list[str] = []
         used = 0
         stop_reason: str | None = None
@@ -576,7 +609,13 @@ class GitHubClient:
         end = start_line + len(shown) - 1
         if stop_reason is None and end < len(lines):
             stop_reason = "lines"
-        return {**result, "start_line": start_line, "end_line": end, "stop_reason": stop_reason, "lines": shown}
+        return {
+            **result,
+            "start_line": start_line,
+            "end_line": end,
+            "stop_reason": stop_reason,
+            "lines": shown,
+        }
 
     async def _get(
         self,

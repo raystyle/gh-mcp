@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -24,7 +24,7 @@ def test_enabled_reads_env(monkeypatch: pytest.MonkeyPatch):
 
 def test_install_is_noop_when_uninitialized():
     class FakeServer:
-        middleware: list[Any] = []
+        middleware: ClassVar[list[Any]] = []
 
     server = FakeServer()
     observe._initialized = False
@@ -53,7 +53,11 @@ class FakeCounter:
 
 class FakeMeter:
     def __init__(self) -> None:
-        self.duration, self.calls, self.errors = FakeHistogram(), FakeCounter(), FakeCounter()
+        self.duration, self.calls, self.errors = (
+            FakeHistogram(),
+            FakeCounter(),
+            FakeCounter(),
+        )
 
     def create_histogram(self, name: str, unit: str = "") -> FakeHistogram:
         return self.duration
@@ -83,9 +87,19 @@ def metrics(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.anyio
 async def test_success_records_duration_and_ok_counter(metrics):
     middleware, fake = metrics
-    result = await middleware(FakeCtx("tools/call", {"name": "search_repositories"}), lambda ctx: _ok(FakeResult()))
-    assert not result is None
-    assert fake.calls.values == [{"mcp.method": "tools/call", "mcp.tool": "search_repositories", "status": "ok", "__amount": 1}]
+    result = await middleware(
+        FakeCtx("tools/call", {"name": "search_repositories"}),
+        lambda ctx: _ok(FakeResult()),
+    )
+    assert result is not None
+    assert fake.calls.values == [
+        {
+            "mcp.method": "tools/call",
+            "mcp.tool": "search_repositories",
+            "status": "ok",
+            "__amount": 1,
+        }
+    ]
     assert fake.errors.values == []
     assert len(fake.duration.values) == 1
     assert fake.duration.values[0][1]["mcp.tool"] == "search_repositories"
@@ -94,7 +108,10 @@ async def test_success_records_duration_and_ok_counter(metrics):
 @pytest.mark.anyio
 async def test_in_band_tool_error_counts_as_error(metrics):
     middleware, fake = metrics
-    await middleware(FakeCtx("tools/call", {"name": "graph_build"}), lambda ctx: _ok(FakeResult(is_error=True)))
+    await middleware(
+        FakeCtx("tools/call", {"name": "graph_build"}),
+        lambda ctx: _ok(FakeResult(is_error=True)),
+    )
     assert fake.errors.values == [{"mcp.method": "tools/call", "mcp.tool": "graph_build", "__amount": 1}]
     assert fake.calls.values[0]["status"] == "error"
 

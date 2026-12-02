@@ -1,6 +1,6 @@
 [project]
 name = "gh-mcp"
-version = "0.4.1"
+version = "0.4.2"
 description = "Read-only MCP server (stdio) that searches public GitHub repositories, code, issues and pull requests"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,10 +31,30 @@ build-backend = "hatchling.build"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "ruff>=0.8",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gh_mcp"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+
+[tool.ruff.lint]
+allowed-confusables = ["–", "—"]  # en/em dashes are deliberate typography in output
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "PERF", "FURB", "PL"]
+ignore = [
+    "PLR0913",  # many tool parameters are the tool's public surface
+    "PLR2004",  # HTTP status codes and size thresholds read clearer inline
+    "PLR0917",  # private helpers pass their data through positionally
+    "PLC0415",  # OTLP imports stay inside functions: the extras are optional
+    "PLW0603",  # observe._initialized is a deliberate module-level latch
+    "PLR0915",  # create_server registers eleven tools; splitting it would not help
+]
+
+[tool.ruff.format]
+quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
