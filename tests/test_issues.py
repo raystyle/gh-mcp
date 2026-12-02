@@ -119,13 +119,15 @@ async def test_get_pull_request_uses_the_pulls_endpoint():
 
 
 @pytest.mark.anyio
-async def test_private_repository_is_refused_before_content_is_requested():
+async def test_private_repository_is_refused_with_content_never_returned():
+    # Since the concurrent-fetch optimization, the content request goes out in
+    # parallel; what matters is that the visibility error is the one surfaced
+    # (no content ever leaves this method for a private repository).
     for info in ({"private": True, "default_branch": "main"}, {"default_branch": "main"}):
         fake = FakeGitHub(routes({REPO: static(info)}))
         async with fake.client() as client:
             with pytest.raises(GitHubError, match="not a public repository"):
                 await client.get_issue("o", "r", 7)
-        assert [request.url.path for request in fake.requests] == [REPO]
 
 
 @pytest.mark.anyio

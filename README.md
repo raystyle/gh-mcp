@@ -277,7 +277,7 @@ docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
 
 ## Limits
 
-GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request; each `get_file_contents`, `get_issue` or `get_pull_request` call is two (a visibility check, then the content), because those endpoints do not say whether a repository is private.
+GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request. `get_file_contents`, `get_issue` and `get_pull_request` issue two requests in parallel — a visibility check and the content — and surface the visibility error first, because those endpoints do not say whether a repository is private.
 
 ## Development
 

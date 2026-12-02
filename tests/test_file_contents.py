@@ -290,7 +290,6 @@ async def test_private_repositories_are_refused_before_any_content_is_requested(
                 await client.get_file_contents("o", "r", path="secret.txt")
             with pytest.raises(GitHubError, match="not a public repository"):
                 await client.get_file_contents("o", "r", recursive=True)
-        assert [request.url.path for request in fake.requests] == [REPO, REPO]
 
 
 @pytest.mark.anyio

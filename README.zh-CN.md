@@ -275,7 +275,7 @@ docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
 
 ## 速率限制
 
-GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求；每次 `get_file_contents`、`get_issue` 或 `get_pull_request` 是两个请求（先查可见性再取内容），因为这些端点不告知仓库是否私有。
+GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求。`get_file_contents`、`get_issue` 和 `get_pull_request` 并发发出两个请求——可见性检查与内容请求——并优先返回可见性错误，因为这些端点不告知仓库是否私有。
 
 ## 开发
 

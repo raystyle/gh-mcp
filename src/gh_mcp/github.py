@@ -7,6 +7,7 @@ private repositories are dropped before the caller sees them.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import time
@@ -51,6 +52,10 @@ Order = Literal["desc", "asc"]
 
 class GitHubError(Exception):
     """A failure reported to the caller as a tool error. The message is user-facing."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _check_page_args(query: str, limit: int, page: int) -> None:
@@ -324,17 +329,39 @@ class GitHubClient:
 
         # The visibility check is what keeps this public-only: the contents endpoint
         # itself does not say whether the repository is private.
-        info = await self._require_public(owner, repo)
+        info_task = asyncio.ensure_future(self._require_public(owner, repo))
+        try:
+            if recursive:
+                # _tree needs the default branch when ref is unset, so it waits for info.
+                info = await info_task
+                shown_ref = ref or str(info.get("default_branch") or "default branch")
+                return await self._tree(owner, repo, path, shown_ref)
+
+            contents_task = asyncio.ensure_future(
+                self._get(f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}", {"ref": ref} if ref else {})
+            )
+            # Concurrent visibility check and content fetch: the check gates the
+            # response, not the request — a private repository's contents call 404s
+            # at GitHub either way, and the check's message is the one surfaced.
+            info_result, data_result = await asyncio.gather(info_task, contents_task, return_exceptions=True)
+            if isinstance(info_result, BaseException):
+                raise info_result
+            info = info_result
+            if isinstance(data_result, BaseException):
+                if getattr(data_result, "status_code", None) == 404:
+                    shown_ref = ref or str(info.get("default_branch") or "default branch")
+                    raise GitHubError(
+                        f"Nothing found at `{path or '/'}` in {owner}/{repo} at `{shown_ref}`. "
+                        "Check the path and ref."
+                    ) from data_result
+                raise data_result
+            data = data_result
+        finally:
+            if not info_task.done():
+                info_task.cancel()
         shown_ref = ref or str(info.get("default_branch") or "default branch")
-        if recursive:
-            return await self._tree(owner, repo, path, shown_ref)
 
         where = f"{owner}/{repo} at `{shown_ref}`"
-        data = await self._get(
-            f"/repos/{owner}/{repo}/contents/{quote(path, safe='/')}",
-            {"ref": ref} if ref else {},
-            not_found=f"Nothing found at `{path or '/'}` in {where}. Check the path and ref.",
-        )
         if isinstance(data, list):
             entries = [
                 {
@@ -396,16 +423,29 @@ class GitHubClient:
         if number < 1:
             raise GitHubError(f"number must be 1 or greater, got {number}.")
         # Same visibility check as get_file_contents: the issues/pulls endpoints do not
-        # reveal visibility, so a private repository is refused before content is requested.
-        await self._require_public(owner, repo)
-        data = await self._get(
-            f"/repos/{owner}/{repo}/{endpoint}/{number}",
-            {},
-            not_found=(
-                f"No {'issue' if endpoint == 'issues' else 'pull request'} #{number} found in {owner}/{repo}. "
-                "Check the number, or whether it is the other kind."
-            ),
-        )
+        # reveal visibility. Both requests go out concurrently; the check's error is
+        # the one surfaced for private repositories (their content call 404s anyway).
+        check_task = asyncio.ensure_future(self._require_public(owner, repo))
+        try:
+            data_task = asyncio.ensure_future(
+                self._get(
+                    f"/repos/{owner}/{repo}/{endpoint}/{number}",
+                    {},
+                    not_found=(
+                        f"No {'issue' if endpoint == 'issues' else 'pull request'} #{number} found in {owner}/{repo}. "
+                        "Check the number, or whether it is the other kind."
+                    ),
+                )
+            )
+            check_result, data_result = await asyncio.gather(check_task, data_task, return_exceptions=True)
+        finally:
+            if not check_task.done():
+                check_task.cancel()
+        if isinstance(check_result, BaseException):
+            raise check_result
+        if isinstance(data_result, BaseException):
+            raise data_result
+        data = data_result
         body = _body_clip(str(data.get("body") or ""))
         return {
             "owner": owner,
@@ -554,9 +594,9 @@ class GitHubClient:
         except httpx.HTTPError as exc:
             raise GitHubError(f"Cannot reach the GitHub API. {_describe(exc)}") from exc
         if response.status_code == 404 and not_found:
-            raise GitHubError(not_found)
+            raise GitHubError(not_found, status_code=404)
         if response.status_code != 200:
-            raise GitHubError(_error_message(response, path))
+            raise GitHubError(_error_message(response, path), status_code=response.status_code)
         try:
             payload = response.json()
         except ValueError as exc:

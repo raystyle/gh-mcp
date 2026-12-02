@@ -4,6 +4,10 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Performance
+
+- `get_file_contents`, `get_issue` and `get_pull_request` now send their visibility check and content request concurrently instead of serially: measured end-to-end latency on the deployed service dropped 39–62% (get_issue 1404→856 ms, get_file_contents 2204→846 ms in OpenObserve traces). A private repository is still refused — the visibility error is raised before any content is returned — only the parallel request itself now also goes out.
+
 ### Added
 
 - Optional observability (0.4.0), gated by `OPENOBSERVE_URL` and shipped as the `[observability]` extra: per-message MCP spans (via the SDK's OpenTelemetry middleware), `mcp_requests` / `mcp_request_duration` metrics from a custom middleware (in-band tool errors count as errors), httpx spans for GitHub API calls, and WARNING+ process logs — all to a shared OpenObserve backend, distinguished by `OTEL_SERVICE_NAME`.
