@@ -4,6 +4,20 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-05
+
+### Added
+
+- S3 persistence for graph builds, opt-in via the four `AWS_*` environment variables plus the `[s3]` extra (boto3, path-style, SigV4): each build mirrors a HEAD-only git bundle and its graph.json to the bucket under `owner/repo/<commit>`, and a later build (rebuild included) whose remote HEAD is already mirrored restores from S3 — no GitHub clone, no re-extraction. SHA-256 content verification on download, exact-key lookups, single-PUT uploads, all S3 errors surfaced as GraphifyError. Without S3 configured, behavior is unchanged. Decision record: vault gh-mcp/decision-0001.
+- Bounded growth: local `repos/` becomes an LRU cache under `GH_MCP_REPO_CACHE_MB` (default 2048, 0 disables) — mirrored directories are evicted least-recently-used first, and `graph_query` refetches a missing graph.json from S3 on demand. On the S3 side each repository keeps only the newest `GH_MCP_S3_KEEP_COMMITS` commits (default 3, 0 disables). `graph_list` and build output mark mirrored records with `[s3]`.
+
+### Fixed
+
+- Windows: git marks `.git/objects/pack` files read-only, which made rebuilds and cache evictions die with PermissionError — directory removals now clear the read-only bit and retry.
+- Self-eviction guard: a build never evicts the directory it just produced (previously a tiny cache budget could make a fully successful build fail at its own summary read and trap every rebuild retry).
+
+## [0.4.4] — 2026-12-05
+
 ### Fixed
 
 - `__version__` was hardcoded and drifted to 0.2.0 while the package was at 0.4.x — `--version`, the MCP `initialize` handshake and the `service.version` telemetry attribute all reported the stale number, which made release-to-release comparisons meaningless. It now resolves from the installed package metadata.
@@ -19,6 +33,8 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 ### Performance
 
 - `get_file_contents`, `get_issue` and `get_pull_request` now send their visibility check and content request concurrently instead of serially: measured end-to-end latency on the deployed service dropped 39–62% (get_issue 1404→856 ms, get_file_contents 2204→846 ms in OpenObserve traces). A private repository is still refused — the visibility error is raised before any content is returned — only the parallel request itself now also goes out.
+
+## [0.4.4] — 2026-12-05
 
 ### Added
 
