@@ -6,7 +6,8 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ### Fixed
 
-- Observability: httpx metrics now use the stable HTTP semantic conventions — `http.client.request.duration` in seconds instead of the legacy `http.client.duration` in milliseconds — so the GitHub-API latency histogram reads in the same unit as `mcp.request.duration` and mixed dashboards no longer show a 1000× illusion (743 ms looked like 743 s). The opt-in is set via `OTEL_SEMCONV_STABILITY_OPT_IN=http` (operator-provided values win).
+- `__version__` was hardcoded and drifted to 0.2.0 while the package was at 0.4.x — `--version`, the MCP `initialize` handshake and the `service.version` telemetry attribute all reported the stale number, which made release-to-release comparisons meaningless. It now resolves from the installed package metadata.
+- Observability: httpx metrics now use the stable HTTP semantic conventions — `http.client.request.duration` in seconds instead of the legacy `http.client.duration` in milliseconds — so the GitHub-API latency histogram reads in the same unit as `mcp.request_duration` and mixed dashboards no longer show a 1000× illusion (743 ms looked like 743 s). The opt-in is set via `OTEL_SEMCONV_STABILITY_OPT_IN=http` (operator-provided values win).
 - `search_commits` no longer claims qualifiers-only queries are always refused (a plain `repo:` query works; only some qualifier combinations are rejected). Tool description and READMEs corrected.
 - The "result set may be incomplete" note is no longer printed for empty search results — it was noise when there was nothing to be incomplete about.
 - Metrics middleware skips streaming/subscription methods: an open `subscriptions/listen` SSE connection was recorded as the slowest "request" (825 s) and dominated every latency ranking.
