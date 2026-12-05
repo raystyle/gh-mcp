@@ -81,13 +81,19 @@ def _git_hint() -> str:
 
 def _rmtree(path: Path) -> None:
     """rmtree that clears the read-only bit first — git marks pack files read-only,
-    which makes plain shutil.rmtree fail with PermissionError on Windows."""
+    which makes plain shutil.rmtree fail with PermissionError on Windows.
+
+    onexc is 3.12+; on 3.10/3.11 the deprecated onerror has the same callback shape
+    for our purposes (we ignore the exception argument)."""
 
     def _clear_and_retry(func, target, _exc):
         Path(target).chmod(Path(target).stat().st_mode | 0o200)
         func(target)
 
-    shutil.rmtree(path, onexc=_clear_and_retry)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_and_retry)
+    else:
+        shutil.rmtree(path, onerror=_clear_and_retry)
 
 
 async def _run(argv: list[str], timeout: float, cwd: Path | None = None) -> tuple[int, str, str]:
