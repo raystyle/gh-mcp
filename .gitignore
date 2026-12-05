@@ -7,3 +7,7 @@ dist/
 
 # Local MCP client config pointing at the deployed remote service (contains the bearer token)
 .mcp.json
+
+# SOPS-encrypted credentials and the project age identity delivered by the ccoe grant flow
+grant-*.yaml
+.ccoe-grant/
