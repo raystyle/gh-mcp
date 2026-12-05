@@ -1,0 +1,30 @@
+# Production compose for the LAN deployment (host: lan-linux).
+#
+# This is the live definition of the container that runs on the host —
+# same container name, port, volume and env file as the one ohmymcp's
+# fleet compose used to own, so the cutover was a stop-old/start-new with
+# zero data or credential migration. The README's quick-start compose
+# remains the generic self-contained template.
+#
+# Deploy from a host checkout:
+#   cd gh-mcp/deploy
+#   docker compose -p gh-mcp up -d
+#
+# All credentials come from the host's env file (never committed);
+# observability keys below are read-only references for humans.
+
+services:
+  gh-mcp:
+    container_name: gh-mcp # collides with the old fleet container; stop it first
+    image: ghcr.io/raystyle/gh-mcp:0.4
+    restart: unless-stopped
+    labels:
+      # Watched by the LAN watchtower (ccoe-operated, container-name filter
+      # "pve-mcp,gh-mcp" on the host); the label alone is not what selects it.
+      - com.centurylinklabs.watchtower.enable=true
+    ports:
+      - "8080:8080"
+    volumes:
+      - /opt/gh-mcp/data:/app/data
+    env_file:
+      - /home/ray/srv/gh-mcp/.env # GH_MCP_BEARER_TOKEN, GITHUB_PAT, OPENOBSERVE_*
