@@ -9,6 +9,12 @@ volume captures all state.
 Concurrency: builds run as subprocesses; a store row is written only after a
 successful build, so concurrent builds of the same repository race benignly
 (last writer wins the graph; both handles work).
+
+Growth control: the local ``repos/`` tree is an LRU cache — with S3 enabled,
+repo directories past the size budget are evicted (least-recently-used first,
+never a directory that still holds an unmirrored record) and fetched back from
+the mirror on demand. The S3 side keeps only the newest ``GH_MCP_S3_KEEP_COMMITS``
+commits per repository; older mirror objects are deleted after each upload.
 """
 
 from __future__ import annotations
@@ -16,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -29,6 +37,12 @@ from .s3_store import S3Store, S3StoreError, bundle_key, graph_key, s3_store_fro
 
 DATA_DIR_ENV = "GH_MCP_DATA_DIR"
 """Root for clones, graphs and the handle store. Default ~/.gh-mcp; the Docker image sets /app/data."""
+
+REPO_CACHE_MB_ENV = "GH_MCP_REPO_CACHE_MB"
+"""Budget for root/repos in megabytes; 0 disables local eviction. Default 2048."""
+
+S3_KEEP_COMMITS_ENV = "GH_MCP_S3_KEEP_COMMITS"
+"""Mirror history per repository: newest N commits kept in S3; 0 disables pruning. Default 3."""
 
 BUILD_TIMEOUT = 900.0
 QUERY_TIMEOUT = 60.0
@@ -99,11 +113,14 @@ async def graph_build(
     """Clone a public repository (or restore it from the S3 mirror) and build its knowledge graph. Returns markdown.
 
     With S3 configured, a commit whose bundle and graph.json are already mirrored is restored from
-    the store — no GitHub clone, no re-extraction. Without S3, or for an unmirrored commit, this
-    builds the ordinary way and then uploads the snapshot (rebuild included).
+    the store — no GitHub clone, no re-extraction (rebuild included: ls-remote already names
+    GitHub's current HEAD, so a mirror hit is that latest commit). Without S3, or for an unmirrored
+    commit, this builds the ordinary way and then uploads the snapshot. After a successful build
+    or restore, the local repos/ tree is trimmed back under its size budget (LRU, mirrored only).
     """
     existing = store.find(owner, repo)
     if existing and not rebuild and Path(existing.graph_path).is_file():
+        store.touch(existing.handle)
         return (
             f"A graph of {owner}/{repo} is already built.\n\n{summary_payload(existing, _read_graph(existing))}\n"
             "Pass rebuild=true to clone the latest commit and rebuild."
@@ -123,14 +140,16 @@ async def graph_build(
     repo_dir = root / "repos" / owner / repo
     graph_path = repo_dir / "graphify-out" / "graph.json"
     s3 = s3_store_from_env(env)
+    mirrored = False
 
     if repo_dir.exists() and rebuild:
         shutil.rmtree(repo_dir)
     commit = None
     if not repo_dir.exists():
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
-        if s3 is not None and not rebuild:
+        if s3 is not None:
             commit = await _restore_from_s3(s3, owner, repo, repo_dir, graph_path)
+            mirrored = commit is not None
         if commit is None:
             code, out, err = await _run(
                 [
@@ -158,6 +177,8 @@ async def graph_build(
             # Upload before registering: a failed upload raises without a store row,
             # so the next graph_build rebuilds and retries the upload.
             await _mirror_to_s3(s3, owner, repo, repo_dir, graph_path, commit)
+            mirrored = True
+            await _prune_s3_history(s3, owner, repo, env)
 
     record = GraphRecord(
         handle=store.mint_handle(),
@@ -167,8 +188,11 @@ async def graph_build(
         graph_path=str(graph_path),
         commit=commit,
         built_at=time.time(),
+        mirrored=mirrored,
+        last_used=time.time(),
     )
     store.put(record)
+    await _evict_repo_cache(store, root, env, keep_dir=repo_dir)
     return summary_payload(record, _read_graph(record))
 
 
@@ -269,6 +293,25 @@ def _read_graph(record: GraphRecord) -> dict[str, Any]:
         raise GraphifyError(f"The graph file for {record.handle} is unreadable: {exc}. Rebuild with rebuild=true.") from exc
 
 
+async def _refetch_graph(record: GraphRecord, env: Mapping[str, str] | None) -> bool:
+    """Fetch a mirrored record's graph.json back from S3 (graph only — never the bundle).
+
+    True when the file is on disk afterwards. Records that were never mirrored, an
+    unavailable store, or a failed download all return False; the caller then reports
+    the missing file the ordinary way.
+    """
+    if not record.mirrored:
+        return False
+    s3 = s3_store_from_env(env)
+    if s3 is None:
+        return False
+    try:
+        await asyncio.to_thread(s3.download, graph_key(record.owner, record.repo, record.commit), Path(record.graph_path))
+    except S3StoreError:
+        return False
+    return Path(record.graph_path).is_file()
+
+
 async def graph_query(
     store: GraphStore,
     handle: str,
@@ -276,6 +319,7 @@ async def graph_query(
     *,
     budget: int = 2000,
     depth: int = 2,
+    env: dict[str, str] | None = None,
 ) -> str:
     """Answer a question against a built graph by traversing it. Returns the graphify output."""
     record = store.get(handle)
@@ -283,7 +327,7 @@ async def graph_query(
         raise GraphifyError(f"budget must be between 100 and 10000, got {budget}.")
     if not 1 <= depth <= 6:
         raise GraphifyError(f"depth must be between 1 and 6, got {depth}.")
-    if not Path(record.graph_path).is_file():
+    if not Path(record.graph_path).is_file() and not await _refetch_graph(record, env):
         raise GraphifyError(f"The graph file for {handle} is missing. Rebuild it with graph_build and rebuild=true.")
 
     command = _graphify_command()
@@ -305,20 +349,131 @@ async def graph_query(
         timeout=QUERY_TIMEOUT,
     )
     if out:
+        store.touch(handle)  # an answer came back; LRU order follows successful queries only
         return out + "\n"
     # Exit 3 = ambiguous node name (candidates are in the message), 4 = no match.
-    # Both are informative answers for the model, not server failures.
+    # Both are informative answers for the model, not server failures — but not uses
+    # of the graph either, so they do not touch the record.
     return (err or f"graphify query exited with {code} and no output.") + "\n"
 
 
 def graph_list(store: GraphStore) -> str:
-    """One line per built graph, most recent first."""
+    """One line per built graph, most recent first. Mirrored records carry [s3]: restorable elsewhere."""
     records = store.list_all()
     if not records:
         return "No graphs have been built yet. Build one with graph_build, passing owner and repo.\n"
     return (
         "\n".join(
-            f"{index}. {record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}" for index, record in enumerate(records, start=1)
+            f"{index}. {record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}{' [s3]' if record.mirrored else ''}"
+            for index, record in enumerate(records, start=1)
         )
         + "\n"
     )
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for entry in path.rglob("*"):
+        try:
+            if entry.is_file():
+                total += entry.stat().st_size
+        except OSError:  # noqa: PERF203 - best effort by design: a file vanishing mid-walk is skipped, not fatal
+            continue
+    return total
+
+
+def _env_int(env: Mapping[str, str] | None, name: str, default: int) -> int:
+    environ = os.environ if env is None else env
+    try:
+        return int(environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+async def _evict_repo_cache(store: GraphStore, root: Path, env: Mapping[str, str] | None, keep_dir: Path | None = None) -> None:
+    """Trim root/repos back under GH_MCP_REPO_CACHE_MB (2048 default, 0 disables).
+
+    S3 is the durable layer, so eviction only runs when the mirror is enabled — without it
+    a local repo directory is the only copy and must stay. Candidates are the store's repo
+    directories grouped per repository, least-recently-used first; a directory holding any
+    unmirrored record is never touched (that record's only copy is in it). Unregistered
+    directories on disk are left alone. ``keep_dir`` — the directory this very build just
+    produced or restored — is exempt: evicting it would make a fully successful build fail
+    at its own summary read, and every rebuild retry would fail the same way.
+    """
+    if s3_store_from_env(env) is None:
+        return
+    budget = _env_int(env, REPO_CACHE_MB_ENV, 2048) * 1024 * 1024
+    if budget <= 0:
+        return
+    keep = str(keep_dir) if keep_dir is not None else ""
+    repos_root = root / "repos"
+    groups: dict[str, list[GraphRecord]] = {}
+    for rec in store.list_all():
+        if Path(rec.repo_dir).is_relative_to(repos_root):
+            groups.setdefault(rec.repo_dir, []).append(rec)
+    candidates: list[tuple[float, int, str]] = []  # (last_used, size, dir)
+    total = 0
+    for repo_dir, records in groups.items():
+        if repo_dir == keep:
+            continue  # the directory this build just produced: never its own eviction target
+        if any(not rec.mirrored for rec in records):
+            continue  # one unmirrored record in the directory protects the whole directory
+        path = Path(repo_dir)
+        if not path.is_dir():
+            continue
+        size = await asyncio.to_thread(_dir_size, path)
+        total += size
+        candidates.append((max(rec.last_used for rec in records), size, repo_dir))
+    if total <= budget:
+        return
+    for _last_used, size, repo_dir in sorted(candidates):  # oldest first; stop as soon as we fit
+        if total <= budget:
+            break
+        shutil.rmtree(repo_dir, ignore_errors=True)
+        total -= size
+
+
+async def _prune_s3_history(s3: S3Store, owner: str, repo: str, env: Mapping[str, str] | None) -> None:
+    """Keep only the newest GH_MCP_S3_KEEP_COMMITS commits (3 default, 0 disables) of one
+    repository in the mirror; older commits' bundle and graph.json are deleted.
+
+    Best effort: the fresh upload already succeeded, so a listing or delete failure is
+    logged and skipped, never fatal. Only keys that full-match the mirror layout for this
+    exact owner/repo are deletable (P4) — anything else under the prefix is left alone.
+    """
+    keep = _env_int(env, S3_KEEP_COMMITS_ENV, 3)
+    if keep <= 0:
+        return
+    log = logging.getLogger(__name__)
+    try:
+        entries = await asyncio.to_thread(s3.list_prefix, f"{owner}/{repo}/")
+    except S3StoreError as exc:
+        log.warning("S3 history pruning for %s/%s skipped — listing failed: %s", owner, repo, exc)
+        return
+    key_re = re.compile(rf"^{re.escape(owner)}/{re.escape(repo)}/([0-9a-f]{{40,64}})(\.bundle|/graph\.json)$")
+    newest: dict[str, float] = {}
+    keys_by_commit: dict[str, list[str]] = {}
+    for key, last_modified in entries:
+        match = key_re.fullmatch(key)
+        if match is None:
+            continue
+        commit = match.group(1)
+        keys_by_commit.setdefault(commit, []).append(key)
+        when = last_modified.timestamp() if last_modified is not None else 0.0
+        newest[commit] = max(newest.get(commit, 0.0), when)
+    if len(newest) <= keep:
+        return
+    doomed = sorted(newest, key=newest.get, reverse=True)[keep:]
+    for commit in doomed:
+        await _delete_quietly(s3, keys_by_commit[commit])
+
+
+async def _delete_quietly(s3: S3Store, keys: list[str]) -> None:
+    """Delete keys one exact key at a time; a failure on one is logged and the rest proceed."""
+    log = logging.getLogger(__name__)
+    for key in keys:
+        try:
+            await asyncio.to_thread(s3.delete, key)
+        except S3StoreError as exc:  # noqa: PERF203 - best effort by design: one bad key must not stop the rest
+            log.warning("S3 history pruning could not delete %s: %s", key, exc)

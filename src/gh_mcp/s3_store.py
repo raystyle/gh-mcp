@@ -18,6 +18,8 @@ Pitfall map (vault decision-0001): existence checks use ``head_object`` on the o
 exact key (never a prefix listing, never ``head_bucket``); downloads go through
 ``download_file`` so objects stream in chunks instead of landing whole in memory;
 uploads pass a file path to a single-object PUT — no opened streams, no multipart.
+``list_prefix`` (for history pruning) paginates ListObjectsV2, and anything derived
+from a listing is matched against an exact key pattern before it is ever deleted.
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ import hashlib
 import logging
 import os
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +147,36 @@ class S3Store:
             self._client.upload_file(str(path), self._bucket, key, ExtraArgs=extra_args, Config=self._upload_config)
         except Exception as exc:
             raise self._friendly("Uploading", key, exc) from exc
+
+    def list_prefix(self, prefix: str) -> list[tuple[str, datetime]]:
+        """All (key, last-modified) pairs under a prefix, paginated via ListObjectsV2.
+
+        For pruning old mirror history. Callers must still match keys against an exact
+        pattern before acting on them (P4: a listing is a byte prefix, not a promise).
+        """
+        entries: list[tuple[str, datetime]] = []
+        token: str | None = None
+        try:
+            while True:
+                kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+                if token:
+                    kwargs["ContinuationToken"] = token
+                response = self._client.list_objects_v2(**kwargs)
+                entries.extend((item["Key"], item["LastModified"]) for item in response.get("Contents") or [])
+                if not response.get("IsTruncated"):
+                    break
+                token = response.get("NextContinuationToken")
+        except Exception as exc:
+            raise self._friendly("Listing", prefix, exc) from exc
+        return entries
+
+    def delete(self, key: str) -> None:
+        """Delete one exact key. The caller decides which keys are deletable; this never
+        accepts or expands a prefix."""
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key)
+        except Exception as exc:
+            raise self._friendly("Deleting", key, exc) from exc
 
 
 def s3_store_from_env(env: Mapping[str, str] | None = None) -> S3Store | None:
