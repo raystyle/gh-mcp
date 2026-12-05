@@ -406,6 +406,18 @@ async def test_graph_build_restores_from_s3_without_github_clone(tmp_path, fake_
     repo_dir = tmp_path / "repos" / "owner" / "repo"
     assert (repo_dir / ".git").exists()
     assert not any(p.name.endswith(".bundle") for p in repo_dir.parent.iterdir())  # temp bundle cleaned up
+    # the shallow marker is written so a later rebundle of the restored repo traverses
+    # no missing parents (git < 2.4x dies with "Failed to traverse parents" without it)
+    assert (repo_dir / ".git" / "shallow").read_text().strip() == commit
+    import subprocess
+
+    rebundle = tmp_path / "rebundle.bundle"
+    subprocess.run(
+        ["git", "-C", str(repo_dir), "bundle", "create", str(rebundle), "HEAD"],
+        capture_output=True,
+        check=True,
+    )
+    assert rebundle.is_file()  # restore → rebundle roundtrip works (S3-miss fallback needs it)
     # graph_query works: a real query call reads the restored graph.json
     monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
     script(("query",), out="answer from the restored graph")

@@ -266,6 +266,12 @@ async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, g
         if code != 0:
             raise GraphifyError(f"git clone from the S3 bundle of {owner}/{repo}@{commit[:10]} failed: {err or out or f'exit {code}'}")
 
+        # A clone from a HEAD-only bundle lacks .git/shallow, so git treats the missing
+        # parent as corruption; with the marker it stops traversal at this commit —
+        # without it, a later `git bundle create HEAD` on the restored repo dies with
+        # "Failed to traverse parents" on git < 2.4x (bookworm 2.39 in the container).
+        (repo_dir / ".git" / "shallow").write_text(f"{commit}\n", encoding="utf-8")
+
         try:
             await asyncio.to_thread(s3.download, graph_key_, graph_path)
         except S3StoreError as exc:

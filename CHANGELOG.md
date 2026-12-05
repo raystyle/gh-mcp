@@ -4,6 +4,13 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-05
+
+### Fixed
+
+- Restoring from an S3 bundle now writes the `.git/shallow` marker: a repo cloned from a HEAD-only bundle has no shallow boundary, so a later re-mirror of that repo died with `Failed to traverse parents` on git < 2.4x (the bookworm container's 2.39). Found on the production deploy.
+- `shutil.rmtree(onexc=…)` is Python 3.12+; on 3.10/3.11 the read-only-bit helper now falls back to `onerror` (CI matrix caught the TypeError).
+
 ## [0.5.0] — 2026-12-05
 
 ### Added
