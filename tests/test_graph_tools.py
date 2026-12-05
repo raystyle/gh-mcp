@@ -12,6 +12,7 @@ import gh_mcp.graphify_tools as gt
 from gh_mcp.graph_store import GraphRecord, GraphStore, describe, summary_payload
 from gh_mcp.graphify_tools import (
     GraphifyError,
+    _rmtree,
     data_dir,
     graph_build,
     graph_list,
@@ -527,6 +528,17 @@ async def test_graph_build_survives_tiny_cache_budget(tmp_path, fake_run, monkey
     assert "owner/repo@ffffffffff" in result  # built, summarized, no self-eviction error
     assert (graph_dir / "graph.json").is_file()  # the fresh build's directory is intact
     store.close()
+
+
+def test_rmtree_removes_readonly_files(tmp_path):
+    """git marks pack files read-only; plain shutil.rmtree dies with PermissionError on Windows."""
+    target = tmp_path / "repo" / ".git" / "objects" / "pack"
+    target.mkdir(parents=True)
+    pack = target / "pack-abc123.pack"
+    pack.write_bytes(b"pack")
+    pack.chmod(0o444)
+    _rmtree(tmp_path / "repo")
+    assert not (tmp_path / "repo").exists()
 
 
 def test_graph_list_empty_and_filled(tmp_path):

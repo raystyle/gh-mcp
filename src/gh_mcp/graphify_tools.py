@@ -79,6 +79,17 @@ def _git_hint() -> str:
     return "The `git` command is not on PATH, but graph_build needs it to clone repositories. Install git and restart the MCP server."
 
 
+def _rmtree(path: Path) -> None:
+    """rmtree that clears the read-only bit first — git marks pack files read-only,
+    which makes plain shutil.rmtree fail with PermissionError on Windows."""
+
+    def _clear_and_retry(func, target, _exc):
+        Path(target).chmod(Path(target).stat().st_mode | 0o200)
+        func(target)
+
+    shutil.rmtree(path, onexc=_clear_and_retry)
+
+
 async def _run(argv: list[str], timeout: float, cwd: Path | None = None) -> tuple[int, str, str]:
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -143,7 +154,7 @@ async def graph_build(
     mirrored = False
 
     if repo_dir.exists() and rebuild:
-        shutil.rmtree(repo_dir)
+        _rmtree(repo_dir)
     commit = None
     if not repo_dir.exists():
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -258,7 +269,7 @@ async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, g
         bundle_path.unlink(missing_ok=True)
         # Never leave a half-restored directory; the next build must retry from a clean slate.
         if not graph_path.is_file() and repo_dir.exists():
-            shutil.rmtree(repo_dir, ignore_errors=True)
+            _rmtree(repo_dir)
 
 
 async def _mirror_to_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, graph_path: Path, commit: str) -> None:
@@ -430,7 +441,7 @@ async def _evict_repo_cache(store: GraphStore, root: Path, env: Mapping[str, str
     for _last_used, size, repo_dir in sorted(candidates):  # oldest first; stop as soon as we fit
         if total <= budget:
             break
-        shutil.rmtree(repo_dir, ignore_errors=True)
+        _rmtree(Path(repo_dir))
         total -= size
 
 
