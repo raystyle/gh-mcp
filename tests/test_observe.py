@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import sys
 from typing import Any, ClassVar
 
 import pytest
@@ -20,6 +23,32 @@ def test_enabled_reads_env(monkeypatch: pytest.MonkeyPatch):
     assert observe.observability_enabled({observe.URL_ENV: "http://o:5080"}) is True
     monkeypatch.setenv(observe.URL_ENV, "http://o:5080")
     assert observe.observability_enabled() is True
+
+
+def test_semconv_opt_in_defaults_to_http(monkeypatch: pytest.MonkeyPatch):
+    """init() sets the httpx stable-semconv opt-in unless the operator already set it."""
+    monkeypatch.setenv(observe.URL_ENV, "http://o:5080")
+    monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN", raising=False)
+    observe._initialized = False
+
+    # Stub the SDK and OTel imports so the side effect is observable without
+    # real exporters (the observability extra is not installed in dev).
+    import types
+
+    fake_sdk = types.ModuleType("openobserve")
+    fake_sdk.openobserve_init = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "openobserve", fake_sdk)
+    fake_logs = types.ModuleType("opentelemetry.sdk._logs")
+    fake_logs.LoggingHandler = logging.NullHandler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "opentelemetry.sdk._logs", fake_logs)
+
+    assert observe.init() is True
+    assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] == "http"
+
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "http/dup")
+    observe._initialized = False
+    observe.init()
+    assert os.environ["OTEL_SEMCONV_STABILITY_OPT_IN"] == "http/dup"  # setdefault: operator wins
 
 
 def test_install_is_noop_when_uninitialized():

@@ -53,6 +53,12 @@ def init(env: Mapping[str, str] | None = None) -> bool:
         )
         return False
 
+    # httpx instrumentation defaults to the legacy http.client.duration metric
+    # in milliseconds; opt in to the stable http.client.request.duration
+    # (seconds, consistent with mcp.request.duration) so dashboards can read
+    # both histograms in one unit.
+    os.environ.setdefault("OTEL_SEMCONV_STABILITY_OPT_IN", "http")
+
     openobserve_init()
 
     # Bridge standard logging into OTLP log records. Root-level so httpx,
