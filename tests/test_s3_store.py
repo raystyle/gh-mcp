@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -54,20 +55,29 @@ class ClientError(Exception):
 
 
 class FakeS3Client:
-    """Answers head_object / download_file / upload_file like boto3, over real bytes."""
+    """Answers head_object / download_file / upload_file / list_objects_v2 / delete_object
+    like boto3, over real bytes."""
 
     def __init__(self) -> None:
         self.objects: dict[str, tuple[bytes, dict[str, str]]] = {}
         self.head_calls: list[str] = []
         self.download_calls: list[str] = []
         self.upload_calls: list[str] = []
+        self.delete_calls: list[str] = []
         self.fail_heads: dict[str, Exception] = {}
         self.fail_downloads: dict[str, Exception] = {}
         self.fail_uploads: dict[str, Exception] = {}
+        self.fail_deletes: dict[str, Exception] = {}
+        self.list_fail: Exception | None = None
+        self.mtimes: dict[str, datetime] = {}
+        self.page_size: int | None = None  # None = one page; an int forces pagination
 
     def _put(self, key: str, data: bytes) -> None:
         digest = hashlib.sha256(data).hexdigest()
         self.objects[key] = (data, {"sha256": digest})
+
+    def _last_modified(self, key: str) -> datetime:
+        return self.mtimes.get(key, datetime(2020, 1, 1, tzinfo=timezone.utc))
 
     def head_object(self, Bucket: str, Key: str) -> dict[str, Any]:
         assert Bucket == BUCKET  # the hardcoded bucket: containment is not configurable
@@ -95,6 +105,28 @@ class FakeS3Client:
         data = Path(Filename).read_bytes()
         metadata = dict((ExtraArgs or {}).get("Metadata") or {})
         self.objects[Key] = (data, metadata)
+
+    def list_objects_v2(self, Bucket: str, Prefix: str, ContinuationToken: str | None = None) -> dict[str, Any]:
+        assert Bucket == BUCKET
+        if self.list_fail is not None:
+            raise self.list_fail
+        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+        start = keys.index(ContinuationToken) if ContinuationToken else 0
+        page = keys[start : start + self.page_size] if self.page_size else keys[start:]
+        truncated = bool(self.page_size) and start + (self.page_size or 0) < len(keys)
+        token = keys[start + self.page_size] if truncated else None
+        return {
+            "Contents": [{"Key": key, "LastModified": self._last_modified(key)} for key in page],
+            "IsTruncated": truncated,
+            **({"NextContinuationToken": token} if truncated else {}),
+        }
+
+    def delete_object(self, Bucket: str, Key: str) -> None:
+        assert Bucket == BUCKET
+        self.delete_calls.append(Key)
+        if Key in self.fail_deletes:
+            raise self.fail_deletes[Key]
+        self.objects.pop(Key, None)
 
 
 def store(client: FakeS3Client) -> S3Store:
@@ -324,7 +356,8 @@ async def test_graph_build_degrades_without_s3(tmp_path, fake_run, monkeypatch, 
     monkeypatch.setattr(gt, "s3_store_from_env", fake_from_env)
     result = await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
     assert "owner/repo@" + COMMIT[:10] in result
-    assert seen == [{"GH_MCP_DATA_DIR": str(tmp_path)}]
+    # called once for the mirror decision and once more by the eviction guard; both with our env
+    assert seen and all(env == {"GH_MCP_DATA_DIR": str(tmp_path)} for env in seen)
     kinds = [argv[1] for argv in calls if len(argv) > 1]
     assert "ls-remote" not in kinds and "bundle" not in kinds
     store_db.close()
@@ -419,26 +452,65 @@ async def test_graph_build_s3_miss_builds_and_uploads(tmp_path, fake_run, monkey
 
 
 @pytest.mark.anyio
-async def test_graph_build_restores_not_on_rebuild(tmp_path, fake_run, monkeypatch, no_s3_env):
-    """rebuild=true re-clones from GitHub even when S3 has the commit; the upload still runs."""
+async def test_graph_build_rebuild_restores_when_mirrored(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """rebuild=true still restores when the mirror already holds GitHub's current HEAD:
+    ls-remote names that HEAD, so a mirror hit is the latest commit — no GitHub clone,
+    no extract. Nothing is re-uploaded either."""
     calls, script = fake_run
-    commit = _seed_github_repo(tmp_path / "seed-repo")
-    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
-    script(("extract",), out="wrote graph")
-    monkeypatch.setattr(gt, "_run", _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json()))
+    commit = _seed_github_repo(tmp_path / "github-mirror" / "owner" / "repo")
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])  # availability check only; never invoked
+    script(("ls-remote",), out=f"{commit}\tHEAD")
 
     client = FakeS3Client()
+    import subprocess
+
+    bundle = tmp_path / "seed.bundle"
+    subprocess.run(
+        ["git", "bundle", "create", str(bundle), "HEAD"],
+        cwd=str(tmp_path / "github-mirror" / "owner" / "repo"),
+        capture_output=True,
+        check=True,
+    )
+    client._put(bundle_key("owner", "repo", commit), bundle.read_bytes())
+    client._put(graph_key("owner", "repo", commit), _graph_json())
     monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
-    # pre-seed S3 as if a previous build had been mirrored
-    client._put(bundle_key("owner", "repo", commit), b"stale")
-    client._put(graph_key("owner", "repo", commit), b"stale")
 
     store_db = GraphStore(tmp_path / "graphs.db")
     result = await gt.graph_build(store_db, "owner", "repo", rebuild=True, env={"GH_MCP_DATA_DIR": str(tmp_path)})
     assert "owner/repo@" + commit[:10] in result
     kinds = [argv[1] for argv in calls if len(argv) > 1]
-    assert "ls-remote" not in kinds  # no S3 consultation on rebuild
-    assert bundle_key("owner", "repo", commit) in client.upload_calls  # S3 upload still happens
+    assert kinds == ["ls-remote", "clone"]  # no GitHub clone, no extract, no rev-parse
+    clone_call = next(argv for argv in calls if argv[1] == "clone")
+    assert clone_call[2].endswith(".bundle")  # restored from the mirror, not from GitHub
+    assert client.upload_calls == []  # the exact snapshot is already mirrored
+    registered = store_db.find("owner", "repo")
+    assert registered is not None and registered.mirrored
+    store_db.close()
+
+
+@pytest.mark.anyio
+async def test_graph_build_rebuild_rebuilds_when_mirror_is_stale(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """rebuild=true with the mirror holding an older commit: the ordinary GitHub path runs
+    (clone + extract) and the fresh snapshot is uploaded."""
+    calls, script = fake_run
+    commit = _seed_github_repo(tmp_path / "seed-repo")
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+    script(("ls-remote",), out=f"{commit}\tHEAD")
+    script(("extract",), out="wrote graph")
+    monkeypatch.setattr(gt, "_run", _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json()))
+
+    client = FakeS3Client()
+    # the mirror holds some older commit, not the current HEAD
+    client._put(bundle_key("owner", "repo", "1" * 40), b"old")
+    client._put(graph_key("owner", "repo", "1" * 40), b"old")
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    store_db = GraphStore(tmp_path / "graphs.db")
+    result = await gt.graph_build(store_db, "owner", "repo", rebuild=True, env={"GH_MCP_DATA_DIR": str(tmp_path)})
+    assert "owner/repo@" + commit[:10] in result
+    kinds = [argv[1] for argv in calls if len(argv) > 1]
+    assert kinds == ["ls-remote", "clone", "extract", "-C", "-C"]  # GitHub clone + extract, rev-parse + bundle create
+    assert bundle_key("owner", "repo", commit) in client.upload_calls  # fresh snapshot uploaded
     store_db.close()
 
 
@@ -480,4 +552,221 @@ async def test_graph_build_s3_error_is_wrapped(tmp_path, fake_run, monkeypatch, 
     with pytest.raises(gt.GraphifyError, match="readwrite permission"):
         await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
     assert store_db.find("owner", "repo") is None  # no row registered when the mirror step failed
+    store_db.close()
+
+
+# ---------- list_prefix / delete ----------
+
+
+def test_list_prefix_pages_and_returns_keys_with_mtime():
+    client = FakeS3Client()
+    for i, commit in enumerate(["a" * 40, "b" * 40, "c" * 40, "d" * 40]):
+        client._put(bundle_key("owner", "repo", commit), b"b")
+        client.mtimes[bundle_key("owner", "repo", commit)] = datetime(2026, 1, i + 1, tzinfo=timezone.utc)
+    client._put("other/repo/x.json", b"n")  # different owner: outside the prefix
+
+    entries = store(client).list_prefix("owner/repo/")
+    assert [key for key, _when in entries] == [
+        f"owner/repo/{'a' * 40}.bundle",
+        f"owner/repo/{'b' * 40}.bundle",
+        f"owner/repo/{'c' * 40}.bundle",
+        f"owner/repo/{'d' * 40}.bundle",
+    ]
+    assert entries[0][1] == datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    # forced pagination: pages of one object each still collect everything
+    client.page_size = 1
+    paged = store(client).list_prefix("owner/repo/")
+    assert [key for key, _when in paged] == [key for key, _when in entries]
+
+
+def test_list_prefix_and_delete_wrap_errors():
+    client = FakeS3Client()
+    client._put("owner/repo/x", b"1")
+    client.list_fail = ClientError(500, "InternalError", "boom")
+    with pytest.raises(S3StoreError, match=r"Listing .* failed"):
+        store(client).list_prefix("owner/repo/")
+    client.list_fail = None
+    client.fail_deletes = {"owner/repo/x": ClientError(403, "AccessDenied")}
+    with pytest.raises(S3StoreError, match=r"Deleting .* failed"):
+        store(client).delete("owner/repo/x")
+
+
+# ---------- S3 history pruning ----------
+
+
+@pytest.mark.anyio
+async def test_prune_s3_history_keeps_newest_commits_only(monkeypatch, no_s3_env):
+    """4 commits x 2 objects, keep 3: only the oldest commit's two objects go, and
+    exactly those keys — nothing under a lookalike key is ever touched (P4)."""
+    client = FakeS3Client()
+    commits = {i: chr(ord("a") + i) * 40 for i in range(4)}
+    for i, commit in commits.items():
+        for key in (bundle_key("owner", "repo", commit), graph_key("owner", "repo", commit)):
+            client._put(key, b"data")
+            client.mtimes[key] = datetime(2026, 1, i + 1, tzinfo=timezone.utc)  # commit 0 is oldest
+    # lookalikes under the same prefix that must never be deleted
+    client._put("owner/repo/not-a-commit.bundle", b"x")
+    client._put("owner/repo/" + "g" * 45 + ".bundle", b"x")  # 45 hex chars: not 40-64
+    client._put("owner/repo/" + "z" * 30 + "/graph.json", b"x")  # 30-char "commit"
+    client._put("owner/repo/notes.txt", b"x")
+    s3 = S3Store(client)
+
+    await gt._prune_s3_history(s3, "owner", "repo", {gt.S3_KEEP_COMMITS_ENV: "3"})
+
+    assert sorted(client.delete_calls) == sorted([bundle_key("owner", "repo", commits[0]), graph_key("owner", "repo", commits[0])])
+    for i in (1, 2, 3):
+        assert bundle_key("owner", "repo", commits[i]) in client.objects
+        assert graph_key("owner", "repo", commits[i]) in client.objects
+    assert "owner/repo/not-a-commit.bundle" in client.objects
+    assert "owner/repo/notes.txt" in client.objects
+
+
+@pytest.mark.anyio
+async def test_prune_s3_history_disabled_and_best_effort(monkeypatch, no_s3_env):
+    client = FakeS3Client()
+    for i in range(4):
+        commit = chr(ord("a") + i) * 40
+        for key in (bundle_key("owner", "repo", commit), graph_key("owner", "repo", commit)):
+            client._put(key, b"data")
+            client.mtimes[key] = datetime(2026, 1, i + 1, tzinfo=timezone.utc)  # 'a' is the oldest
+    s3 = S3Store(client)
+
+    await gt._prune_s3_history(s3, "owner", "repo", {gt.S3_KEEP_COMMITS_ENV: "0"})  # disabled
+    assert client.delete_calls == []
+
+    # a listing failure is logged and swallowed, never fatal
+    client.list_fail = ClientError(500, "InternalError", "boom")
+    await gt._prune_s3_history(s3, "owner", "repo", {gt.S3_KEEP_COMMITS_ENV: "3"})
+    client.list_fail = None
+
+    # one delete failing: the sibling still goes, and the failed object stays in the store
+    doomed = bundle_key("owner", "repo", "a" * 40)
+    client.delete_calls.clear()
+    client.fail_deletes = {doomed: ClientError(500, "InternalError", "boom")}
+    await gt._prune_s3_history(s3, "owner", "repo", {gt.S3_KEEP_COMMITS_ENV: "3"})
+    assert graph_key("owner", "repo", "a" * 40) in client.delete_calls  # its sibling still deleted
+    assert doomed in client.objects  # the failed delete left the bundle behind
+    for i in (1, 2, 3):  # the three newest commits are kept whole
+        commit = chr(ord("a") + i) * 40
+        assert bundle_key("owner", "repo", commit) in client.objects
+        assert graph_key("owner", "repo", commit) in client.objects
+
+
+@pytest.mark.anyio
+async def test_prune_s3_history_runs_after_upload(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """The GC pass is wired into graph_build's upload path."""
+    calls, script = fake_run
+    commit = _seed_github_repo(tmp_path / "seed-repo")
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+    script(("ls-remote",), out=f"{commit}\tHEAD")
+    script(("extract",), out="wrote graph")
+    monkeypatch.setattr(gt, "_run", _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json()))
+
+    client = FakeS3Client()
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    pruned: list[str] = []
+
+    async def fake_prune(_s3, owner, repo, env):
+        pruned.append(f"{owner}/{repo}")
+
+    monkeypatch.setattr(gt, "_prune_s3_history", fake_prune)
+    store_db = GraphStore(tmp_path / "graphs.db")
+    await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+    assert pruned == ["owner/repo"]
+    assert store_db.find("owner", "repo").mirrored is True
+    store_db.close()
+
+
+# ---------- graph_query on-demand refetch ----------
+
+
+@pytest.mark.anyio
+async def test_graph_query_refetches_missing_graph_json(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """Local graph.json deleted, record mirrored: the query refetches just the graph
+    from S3 and answers — no bundle, no clone, no rebuild."""
+    calls, script = fake_run
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+    graph_bytes = _graph_json()
+    commit = "c" * 40
+    client = FakeS3Client()
+    client._put(bundle_key("owner", "repo", commit), b"bundle-bytes")
+    client._put(graph_key("owner", "repo", commit), graph_bytes)
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    graph_path = tmp_path / "repos" / "owner" / "repo" / "graphify-out" / "graph.json"
+    graph_path.parent.mkdir(parents=True)
+    store_db = GraphStore(tmp_path / "graphs.db")
+    store_db.put(
+        gt.GraphRecord(
+            handle="graph_refetch",
+            owner="owner",
+            repo="repo",
+            repo_dir=str(tmp_path / "repos" / "owner" / "repo"),
+            graph_path=str(graph_path),
+            commit=commit,
+            built_at=1.0,
+            mirrored=True,
+            last_used=0.0,
+        ),
+    )
+    script(("query",), out="answer after refetch")
+
+    answer = await gt.graph_query(store_db, "graph_refetch", "what is here", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+    assert "answer after refetch" in answer
+    assert graph_path.read_bytes() == graph_bytes  # refetched to the original path
+    assert client.download_calls == [graph_key("owner", "repo", commit)]  # graph only, never the bundle
+    kinds = [argv[1] for argv in calls if len(argv) > 1]
+    assert kinds == ["query"]  # no clone, no extract, no rebuild
+    store_db.close()
+
+
+@pytest.mark.anyio
+async def test_graph_query_missing_file_without_mirror_still_errors(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """Unmirrored record, no S3: the missing file stays the same informative error."""
+    _calls, _script = fake_run
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: None)
+    graph_path = tmp_path / "repos" / "owner" / "repo" / "graphify-out" / "graph.json"
+    store_db = GraphStore(tmp_path / "graphs.db")
+    store_db.put(
+        gt.GraphRecord(
+            handle="graph_gone",
+            owner="owner",
+            repo="repo",
+            repo_dir=str(tmp_path / "repos" / "owner" / "repo"),
+            graph_path=str(graph_path),
+            commit="c" * 40,
+            built_at=1.0,
+        ),
+    )
+    with pytest.raises(gt.GraphifyError, match="missing"):
+        await gt.graph_query(store_db, "graph_gone", "q", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+    store_db.close()
+
+
+@pytest.mark.anyio
+async def test_graph_query_refetch_failure_falls_back_to_error(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """Mirrored record but the S3 download fails: the ordinary missing-file error follows."""
+    _calls, _script = fake_run
+    commit = "c" * 40
+    client = FakeS3Client()
+    client.objects[graph_key("owner", "repo", commit)] = (b"gone", {"sha256": "0" * 64})  # tampered: download fails
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+    graph_path = tmp_path / "repos" / "owner" / "repo" / "graphify-out" / "graph.json"
+    store_db = GraphStore(tmp_path / "graphs.db")
+    store_db.put(
+        gt.GraphRecord(
+            handle="graph_gone2",
+            owner="owner",
+            repo="repo",
+            repo_dir=str(tmp_path / "repos" / "owner" / "repo"),
+            graph_path=str(graph_path),
+            commit=commit,
+            built_at=1.0,
+            mirrored=True,
+        ),
+    )
+    with pytest.raises(gt.GraphifyError, match="missing"):
+        await gt.graph_query(store_db, "graph_gone2", "q", env={"GH_MCP_DATA_DIR": str(tmp_path)})
     store_db.close()

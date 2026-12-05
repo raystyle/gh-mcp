@@ -520,7 +520,7 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         """Answer a question about a built graph by traversing it, instead of grepping the repository."""
         store = _require_store(_app(ctx))
         try:
-            return await graph_query(store, handle, question, budget=budget, depth=depth)
+            return await graph_query(store, handle, question, budget=budget, depth=depth, env=dict(os.environ))
         except (GraphifyError, StoreError) as exc:
             raise ToolError(str(exc)) from exc
 

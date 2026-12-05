@@ -27,6 +27,8 @@ class GraphRecord:
     graph_path: str
     commit: str
     built_at: float  # unix seconds
+    mirrored: bool = False  # bundle + graph.json of this record are in the S3 mirror
+    last_used: float = 0.0  # unix seconds; LRU order for local repo-dir eviction
 
 
 class StoreError(Exception):
@@ -45,7 +47,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
             repo_dir   TEXT NOT NULL,
             graph_path TEXT NOT NULL,
             "commit"   TEXT NOT NULL,
-            built_at   REAL NOT NULL
+            built_at   REAL NOT NULL,
+            mirrored   INTEGER NOT NULL DEFAULT 0,
+            last_used  REAL NOT NULL DEFAULT 0
         )
         """
     )
@@ -68,7 +72,11 @@ class GraphStore:
     def put(self, record: GraphRecord) -> None:
         with self._conn:
             self._conn.execute(
-                "INSERT OR REPLACE INTO graphs VALUES (?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT OR REPLACE INTO graphs
+                    (handle, owner, repo, repo_dir, graph_path, "commit", built_at, mirrored, last_used)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 (
                     record.handle,
                     record.owner,
@@ -77,7 +85,17 @@ class GraphStore:
                     record.graph_path,
                     record.commit,
                     record.built_at,
+                    int(record.mirrored),
+                    record.last_used,
                 ),
+            )
+
+    def touch(self, handle: str, when: float | None = None) -> None:
+        """Bump a record's last_used (LRU order). Unknown handles are a no-op."""
+        with self._conn:
+            self._conn.execute(
+                "UPDATE graphs SET last_used = ? WHERE handle = ?",
+                (time.time() if when is None else when, handle),
             )
 
     def get(self, handle: str) -> GraphRecord:
@@ -107,13 +125,16 @@ class GraphStore:
             graph_path=row["graph_path"],
             commit=row["commit"],
             built_at=row["built_at"],
+            mirrored=bool(row["mirrored"]),
+            last_used=row["last_used"],
         )
 
 
 def describe(record: GraphRecord) -> str:
     """One compact line for graph_list output."""
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(record.built_at))
-    return f"{record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}  built {when}"
+    mirror = "  [s3]" if record.mirrored else ""
+    return f"{record.handle}  {record.owner}/{record.repo}@{record.commit[:10]}  built {when}{mirror}"
 
 
 def summary_payload(record: GraphRecord, graph: dict[str, Any]) -> str:
