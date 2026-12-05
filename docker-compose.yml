@@ -21,10 +21,6 @@ services:
       GH_MCP_DATA_DIR: /app/data
     volumes:
       - gh-mcp-data:/app/data
-    labels:
-      # Watched by the host's shared watchtower (container-name filter
-      # "pve-mcp,gh-mcp"); the label alone is not what selects it here.
-      - com.centurylinklabs.watchtower.enable=true
 
 volumes:
   gh-mcp-data:

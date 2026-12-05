@@ -21,7 +21,7 @@ graph_list            —                  →  已建图谱清单
 
 ## 舰队
 
-gh-mcp 是 [ohmymcp 舰队](https://github.com/raystyle/ohmymcp)的成员——家庭实验室的 MCP 控制平面，与 pve-mcp、vuln-db-server 一起被统一组织、部署和观测。舰队仓库统一挂 [`ohmymcp-fleet`](https://github.com/topics/ohmymcp-fleet) topic。
+gh-mcp 与 pve-mcp、vuln-db-server 运行在同一个家庭实验室，曾是 [ohmymcp 舰队](https://github.com/raystyle/ohmymcp)的成员——该控制平面已于 2026-12 退役。部署现为本仓自管：`deploy/compose.yml` 即 LAN 主机上运行的线上定义。
 
 ## 为什么做这个
 
@@ -139,7 +139,7 @@ printf 'GH_MCP_BEARER_TOKEN=%s
 docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-mcp/data:/app/data --env-file ~/srv/gh-mcp/.env ghcr.io/raystyle/gh-mcp:0.4
 ```
 
-要保持更新，可让主机上已有的 watchtower 按容器名一并守护 `gh-mcp`。`:0.4` 次版本标签意味着补丁版本自动到位、次版本不漂移；要冻结更新就钉死精确 tag（如 `:0.4.2`）。
+更新是手动的（`docker compose pull && docker compose up -d`——舰队共享的 watchtower 已退役）。`:0.4` 次版本标签意味着拉取即得补丁版本、次版本不漂移；要冻结更新就钉死精确 tag（如 `:0.4.2`）。
 
 首次部署容易踩的两个坑，部署后值得核对：
 
@@ -264,7 +264,7 @@ uv tool install "gh-mcp[observability]"
 
 ```bash
 OPENOBSERVE_URL=http://observe.internal:5080
-OPENOBSERVE_ORG=default
+OPENOBSERVE_ORG=gh_mcp
 OPENOBSERVE_AUTH_TOKEN=Basic <email:password 的 base64>
 OTEL_SERVICE_NAME=gh-mcp            # 区分共用同一后端的各服务
 ```

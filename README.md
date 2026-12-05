@@ -21,7 +21,7 @@ graph_list            —                     →  the graphs built so far
 
 ## Fleet
 
-gh-mcp is a member of the [ohmymcp fleet](https://github.com/raystyle/ohmymcp) — the home-lab MCP control plane where it is organized, deployed and observed alongside pve-mcp and vuln-db-server. Fleet repos carry the [`ohmymcp-fleet`](https://github.com/topics/ohmymcp-fleet) topic.
+gh-mcp runs alongside pve-mcp and vuln-db-server in the same home lab, and was a member of the [ohmymcp fleet](https://github.com/raystyle/ohmymcp) until that control plane was retired (2026-12). Deployment is now self-managed: `deploy/compose.yml` is the live definition the LAN host runs.
 
 ## Why
 
@@ -142,7 +142,7 @@ docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080 \
   ghcr.io/raystyle/gh-mcp:0.4
 ```
 
-To keep it current, the host's existing watchtower can watch `gh-mcp` by container name alongside its other services. The `:0.4` minor tag means patch releases arrive automatically and minors never drift; pin an exact tag (e.g. `:0.4.2`) to freeze updates.
+Updates are manual (`docker compose pull && docker compose up -d` — the fleet's shared watchtower has been retired). The `:0.4` minor tag means pulling picks up patch releases and minors never drift; pin an exact tag (e.g. `:0.4.2`) to freeze updates.
 
 Two things the first run got wrong, both worth checking on yours:
 
@@ -267,7 +267,7 @@ uv tool install "gh-mcp[observability]"
 
 ```bash
 OPENOBSERVE_URL=http://observe.internal:5080
-OPENOBSERVE_ORG=default
+OPENOBSERVE_ORG=gh_mcp
 OPENOBSERVE_AUTH_TOKEN=Basic <base64 of email:password>
 OTEL_SERVICE_NAME=gh-mcp            # distinguishes services sharing one backend
 ```
