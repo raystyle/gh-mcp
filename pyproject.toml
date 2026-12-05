@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 graph = ["graphifyy>=0.9"]
+s3 = ["boto3>=1.34"]
 observability = [
     "openobserve-python-sdk>=0.2",
     "opentelemetry-instrumentation-httpx>=0.40b0",
@@ -33,6 +34,7 @@ build-backend = "hatchling.build"
 dev = [
     "pytest>=8",
     "ruff>=0.8",
+    "boto3>=1.34",  # S3 store tests import against the real botocore error shapes
 ]
 
 [tool.hatch.build.targets.wheel]

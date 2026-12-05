@@ -25,12 +25,14 @@ from pathlib import Path
 from typing import Any
 
 from .graph_store import GraphRecord, GraphStore, summary_payload
+from .s3_store import S3Store, S3StoreError, bundle_key, graph_key, s3_store_from_env
 
 DATA_DIR_ENV = "GH_MCP_DATA_DIR"
 """Root for clones, graphs and the handle store. Default ~/.gh-mcp; the Docker image sets /app/data."""
 
 BUILD_TIMEOUT = 900.0
 QUERY_TIMEOUT = 60.0
+LS_REMOTE_TIMEOUT = 30.0
 
 
 class GraphifyError(Exception):
@@ -94,7 +96,12 @@ async def graph_build(
     env: dict[str, str] | None = None,
     client: Any = None,
 ) -> str:
-    """Clone a public repository (if needed) and build its knowledge graph. Returns markdown."""
+    """Clone a public repository (or restore it from the S3 mirror) and build its knowledge graph. Returns markdown.
+
+    With S3 configured, a commit whose bundle and graph.json are already mirrored is restored from
+    the store — no GitHub clone, no re-extraction. Without S3, or for an unmirrored commit, this
+    builds the ordinary way and then uploads the snapshot (rebuild included).
+    """
     existing = store.find(owner, repo)
     if existing and not rebuild and Path(existing.graph_path).is_file():
         return (
@@ -115,35 +122,42 @@ async def graph_build(
     root = data_dir(env)
     repo_dir = root / "repos" / owner / repo
     graph_path = repo_dir / "graphify-out" / "graph.json"
+    s3 = s3_store_from_env(env)
 
     if repo_dir.exists() and rebuild:
         shutil.rmtree(repo_dir)
+    commit = None
     if not repo_dir.exists():
         repo_dir.parent.mkdir(parents=True, exist_ok=True)
+        if s3 is not None and not rebuild:
+            commit = await _restore_from_s3(s3, owner, repo, repo_dir, graph_path)
+        if commit is None:
+            code, out, err = await _run(
+                [
+                    "git",
+                    "clone",
+                    "--depth",
+                    "1",
+                    f"https://github.com/{owner}/{repo}.git",
+                    str(repo_dir),
+                ],
+                timeout=BUILD_TIMEOUT,
+            )
+            if code != 0:
+                raise GraphifyError(f"git clone of {owner}/{repo} failed: {err or out or f'exit {code}'}")
+
+    if commit is None:
         code, out, err = await _run(
-            [
-                "git",
-                "clone",
-                "--depth",
-                "1",
-                f"https://github.com/{owner}/{repo}.git",
-                str(repo_dir),
-            ],
+            [*command, "extract", str(repo_dir), "--code-only"],
             timeout=BUILD_TIMEOUT,
         )
-        if code != 0:
-            raise GraphifyError(f"git clone of {owner}/{repo} failed: {err or out or f'exit {code}'}")
-
-    code, out, err = await _run(
-        [*command, "extract", str(repo_dir), "--code-only"],
-        timeout=BUILD_TIMEOUT,
-    )
-    if code != 0 or not graph_path.is_file():
-        raise GraphifyError(f"graphify extract failed: {err or out or f'exit {code}'}")
-
-    code, out, err = await _run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], timeout=30.0)
-    if code != 0:
-        raise GraphifyError(f"Could not read the cloned commit of {owner}/{repo}: {err or out}")
+        if code != 0 or not graph_path.is_file():
+            raise GraphifyError(f"graphify extract failed: {err or out or f'exit {code}'}")
+        commit = await _current_commit(repo_dir, owner, repo)
+        if s3 is not None:
+            # Upload before registering: a failed upload raises without a store row,
+            # so the next graph_build rebuilds and retries the upload.
+            await _mirror_to_s3(s3, owner, repo, repo_dir, graph_path, commit)
 
     record = GraphRecord(
         handle=store.mint_handle(),
@@ -151,11 +165,100 @@ async def graph_build(
         repo=repo,
         repo_dir=str(repo_dir),
         graph_path=str(graph_path),
-        commit=out.strip(),
+        commit=commit,
         built_at=time.time(),
     )
     store.put(record)
     return summary_payload(record, _read_graph(record))
+
+
+async def _current_commit(repo_dir: Path, owner: str, repo: str) -> str:
+    """The commit a local clone sits on."""
+    code, out, err = await _run(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], timeout=30.0)
+    if code != 0:
+        raise GraphifyError(f"Could not read the cloned commit of {owner}/{repo}: {err or out}")
+    return out.strip()
+
+
+async def _remote_head(owner: str, repo: str) -> str | None:
+    """GitHub's current HEAD commit via ls-remote — one cheap request, no clone.
+
+    None whenever the answer cannot be had (network down, repository gone); the caller then
+    builds the ordinary way, which reports its own failure if GitHub is truly unreachable.
+    """
+    code, out, _err = await _run(
+        ["git", "ls-remote", f"https://github.com/{owner}/{repo}.git", "HEAD"],
+        timeout=LS_REMOTE_TIMEOUT,
+    )
+    if code != 0:
+        return None
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] == "HEAD" and len(fields[0]) in (40, 64):
+            return fields[0]
+    return None
+
+
+async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, graph_path: Path) -> str | None:
+    """Restore a previous build from the S3 mirror instead of cloning GitHub.
+
+    Returns the restored commit, or None when this commit was never mirrored (the caller then
+    builds the ordinary way and uploads afterwards). Any failure — unreachable store, damaged
+    object, unusable bundle — raises and leaves no partial directory behind.
+    """
+    commit = await _remote_head(owner, repo)
+    if commit is None:
+        return None
+    bundle_path = repo_dir.parent / f".{repo}.{commit}.bundle"
+    bundle_key_ = bundle_key(owner, repo, commit)
+    graph_key_ = graph_key(owner, repo, commit)
+    try:
+        try:
+            # Both keys must exist under exactly this commit before promising a restore.
+            if not await asyncio.to_thread(s3.has, bundle_key_) or not await asyncio.to_thread(s3.has, graph_key_):
+                return None
+            await asyncio.to_thread(s3.download, bundle_key_, bundle_path)
+        except S3StoreError as exc:
+            raise GraphifyError(str(exc)) from exc
+
+        code, out, err = await _run(["git", "clone", str(bundle_path), str(repo_dir)], timeout=BUILD_TIMEOUT)
+        if code != 0:
+            raise GraphifyError(f"git clone from the S3 bundle of {owner}/{repo}@{commit[:10]} failed: {err or out or f'exit {code}'}")
+
+        try:
+            await asyncio.to_thread(s3.download, graph_key_, graph_path)
+        except S3StoreError as exc:
+            raise GraphifyError(str(exc)) from exc
+        return commit
+    finally:
+        bundle_path.unlink(missing_ok=True)
+        # Never leave a half-restored directory; the next build must retry from a clean slate.
+        if not graph_path.is_file() and repo_dir.exists():
+            shutil.rmtree(repo_dir, ignore_errors=True)
+
+
+async def _mirror_to_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, graph_path: Path, commit: str) -> None:
+    """Upload the just-built snapshot under its commit keys: bundle plus graph.json.
+
+    The bundle carries only the HEAD ref: a `--all` bundle of a depth-1 clone is
+    unclonable ("remote did not send all necessary objects"), while a HEAD bundle
+    restores the working tree and HEAD exactly.
+    """
+    bundle_path = repo_dir.parent / f".{repo}.{commit}.bundle"
+    code, out, err = await _run(
+        ["git", "-C", str(repo_dir), "bundle", "create", str(bundle_path), "HEAD"],
+        timeout=BUILD_TIMEOUT,
+    )
+    try:
+        if code != 0:
+            raise GraphifyError(f"git bundle create for {owner}/{repo} failed: {err or out or f'exit {code}'}")
+        try:
+            await asyncio.to_thread(s3.upload, bundle_key(owner, repo, commit), bundle_path)
+            await asyncio.to_thread(s3.upload, graph_key(owner, repo, commit), graph_path)
+        except S3StoreError as exc:
+            raise GraphifyError(str(exc)) from exc
+    finally:
+        bundle_path.unlink(missing_ok=True)
 
 
 def _read_graph(record: GraphRecord) -> dict[str, Any]:
