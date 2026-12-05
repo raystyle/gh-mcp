@@ -607,7 +607,7 @@ async def test_prune_s3_history_keeps_newest_commits_only(monkeypatch, no_s3_env
             client.mtimes[key] = datetime(2026, 1, i + 1, tzinfo=timezone.utc)  # commit 0 is oldest
     # lookalikes under the same prefix that must never be deleted
     client._put("owner/repo/not-a-commit.bundle", b"x")
-    client._put("owner/repo/" + "g" * 45 + ".bundle", b"x")  # 45 hex chars: not 40-64
+    client._put("owner/repo/" + "g" * 45 + ".bundle", b"x")  # 45 chars but 'g' is not a hex digit
     client._put("owner/repo/" + "z" * 30 + "/graph.json", b"x")  # 30-char "commit"
     client._put("owner/repo/notes.txt", b"x")
     s3 = S3Store(client)

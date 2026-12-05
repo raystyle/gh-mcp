@@ -17,6 +17,7 @@ from gh_mcp.graphify_tools import (
     graph_list,
     graph_query,
 )
+from gh_mcp.s3_store import S3Store
 
 
 def record(**overrides: str | float | bool) -> GraphRecord:
@@ -369,8 +370,30 @@ async def test_graph_query_touches_last_used(fake_run, tmp_path, monkeypatch):
     script(("query",), out="answer")
 
     await graph_query(store, "graph_a3f9x2mq", "anything")
-    assert store.get("graph_a3f9x2mq").last_used > 5.0  # LRU order follows queries
+    touched = store.get("graph_a3f9x2mq").last_used
+    assert touched > 5.0  # LRU order follows successful queries
+
+    # an ambiguous-name refusal (exit 3) is not a use of the graph: no touch
+    script(("query",), rc=3, err="Ambiguous: X matches 2 nodes")
+    await graph_query(store, "graph_a3f9x2mq", "again")
+    assert store.get("graph_a3f9x2mq").last_used == touched
     store.close()
+
+
+def test_dir_size_skips_files_vanishing_midwalk(tmp_path, monkeypatch):
+    """A file that disappears between the listing and the stat is skipped, never fatal."""
+    (tmp_path / "here.bin").write_bytes(b"x" * 100)
+    (tmp_path / "vanishing.bin").write_bytes(b"x" * 100)
+    real_stat = Path.stat
+
+    def racing_stat(self, **kwargs):
+        if self.name == "vanishing.bin":
+            raise OSError("vanished")
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", lambda self: True)  # passed the check; gone by stat time
+    monkeypatch.setattr(Path, "stat", racing_stat)
+    assert gt._dir_size(tmp_path) == 100  # the walk survives, the vanished file counts zero
 
 
 # ---------- local repos/ LRU eviction ----------
@@ -381,6 +404,18 @@ def _repo_dir_with_payload(root: Path, name: str, size: int) -> Path:
     repo_dir.mkdir(parents=True)
     (repo_dir / "payload.bin").write_bytes(b"x" * size)
     return repo_dir
+
+
+class _NullS3Client:
+    """Just enough of boto3 for the eviction path's S3 gate: nothing is stored or listed."""
+
+    def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):  # pragma: no cover - shape only
+        return {"Contents": [], "IsTruncated": False}
+
+
+async def _noop_mirror(s3, owner, repo, repo_dir, graph_path, commit) -> None:
+    """Stand-in for the mirror upload so eviction tests need no real bundle bytes."""
+    return None
 
 
 @pytest.mark.anyio
@@ -458,15 +493,39 @@ async def test_graph_build_runs_eviction_after_success(tmp_path, fake_run, monke
     (graph_dir / "graph.json").write_text('{"nodes": [], "edges": []}', encoding="utf-8")
     store = GraphStore(tmp_path / "graphs.db")
 
-    seen: list[Path] = []
+    seen: list[tuple[Path, Path]] = []
 
-    async def fake_evict(_store, root, env):
-        seen.append(root)
+    async def fake_evict(_store, root, env, keep_dir=None):
+        seen.append((root, keep_dir))
 
     monkeypatch.setattr(gt, "_evict_repo_cache", fake_evict)
     monkeypatch.setattr(gt, "s3_store_from_env", lambda env: None)
     await graph_build(store, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
-    assert seen == [tmp_path]
+    # the eviction pass exempts exactly the directory this build produced
+    assert seen == [(tmp_path, tmp_path / "repos" / "owner" / "repo")]
+    store.close()
+
+
+@pytest.mark.anyio
+async def test_graph_build_survives_tiny_cache_budget(tmp_path, fake_run, monkeypatch):
+    """The just-built directory alone blows the budget: the build still succeeds — the
+    summary read follows the eviction pass, and a build never evicts its own output."""
+    _calls, script = fake_run
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(_NullS3Client()))  # mirror on
+    monkeypatch.setattr(gt, "_mirror_to_s3", _noop_mirror)  # the mirror mechanics are s3_store tests' beat
+    script(("clone",), out="done")
+    script(("extract",), out="wrote graph")
+    script(("rev-parse", "HEAD"), out="f" * 40)
+    graph_dir = tmp_path / "repos" / "owner" / "repo" / "graphify-out"
+    graph_dir.mkdir(parents=True)
+    (graph_dir / "graph.json").write_text('{"nodes": [], "edges": []}', encoding="utf-8")
+    (graph_dir / "big.bin").write_bytes(b"x" * 1_100_000)  # the directory alone exceeds 1 MiB
+    store = GraphStore(tmp_path / "graphs.db")
+
+    result = await graph_build(store, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path), gt.REPO_CACHE_MB_ENV: "1"})
+    assert "owner/repo@ffffffffff" in result  # built, summarized, no self-eviction error
+    assert (graph_dir / "graph.json").is_file()  # the fresh build's directory is intact
     store.close()
 
 

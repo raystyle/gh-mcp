@@ -192,7 +192,7 @@ async def graph_build(
         last_used=time.time(),
     )
     store.put(record)
-    await _evict_repo_cache(store, root, env)
+    await _evict_repo_cache(store, root, env, keep_dir=repo_dir)
     return summary_payload(record, _read_graph(record))
 
 
@@ -348,11 +348,12 @@ async def graph_query(
         ],
         timeout=QUERY_TIMEOUT,
     )
-    store.touch(handle)  # the graph proved useful; LRU eviction order follows this
     if out:
+        store.touch(handle)  # an answer came back; LRU order follows successful queries only
         return out + "\n"
     # Exit 3 = ambiguous node name (candidates are in the message), 4 = no match.
-    # Both are informative answers for the model, not server failures.
+    # Both are informative answers for the model, not server failures — but not uses
+    # of the graph either, so they do not touch the record.
     return (err or f"graphify query exited with {code} and no output.") + "\n"
 
 
@@ -371,7 +372,14 @@ def graph_list(store: GraphStore) -> str:
 
 
 def _dir_size(path: Path) -> int:
-    return sum(entry.stat().st_size for entry in path.rglob("*") if entry.is_file())
+    total = 0
+    for entry in path.rglob("*"):
+        try:
+            if entry.is_file():
+                total += entry.stat().st_size
+        except OSError:  # noqa: PERF203 - best effort by design: a file vanishing mid-walk is skipped, not fatal
+            continue
+    return total
 
 
 def _env_int(env: Mapping[str, str] | None, name: str, default: int) -> int:
@@ -382,20 +390,23 @@ def _env_int(env: Mapping[str, str] | None, name: str, default: int) -> int:
         return default
 
 
-async def _evict_repo_cache(store: GraphStore, root: Path, env: Mapping[str, str] | None) -> None:
+async def _evict_repo_cache(store: GraphStore, root: Path, env: Mapping[str, str] | None, keep_dir: Path | None = None) -> None:
     """Trim root/repos back under GH_MCP_REPO_CACHE_MB (2048 default, 0 disables).
 
     S3 is the durable layer, so eviction only runs when the mirror is enabled — without it
     a local repo directory is the only copy and must stay. Candidates are the store's repo
     directories grouped per repository, least-recently-used first; a directory holding any
     unmirrored record is never touched (that record's only copy is in it). Unregistered
-    directories on disk are left alone.
+    directories on disk are left alone. ``keep_dir`` — the directory this very build just
+    produced or restored — is exempt: evicting it would make a fully successful build fail
+    at its own summary read, and every rebuild retry would fail the same way.
     """
     if s3_store_from_env(env) is None:
         return
     budget = _env_int(env, REPO_CACHE_MB_ENV, 2048) * 1024 * 1024
     if budget <= 0:
         return
+    keep = str(keep_dir) if keep_dir is not None else ""
     repos_root = root / "repos"
     groups: dict[str, list[GraphRecord]] = {}
     for rec in store.list_all():
@@ -404,6 +415,8 @@ async def _evict_repo_cache(store: GraphStore, root: Path, env: Mapping[str, str
     candidates: list[tuple[float, int, str]] = []  # (last_used, size, dir)
     total = 0
     for repo_dir, records in groups.items():
+        if repo_dir == keep:
+            continue  # the directory this build just produced: never its own eviction target
         if any(not rec.mirrored for rec in records):
             continue  # one unmirrored record in the directory protects the whole directory
         path = Path(repo_dir)
