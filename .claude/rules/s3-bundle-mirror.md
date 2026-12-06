@@ -11,6 +11,7 @@ paths:
 - After `git clone <bundle>`, write `<repo>/.git/shallow` = commit — a bundle clone has no shallow boundary and a later rebundle dies with `Failed to traverse parents` on git < 2.4x (judgment: bookworm 2.39 in production, P19).
 - Key equality is exact-key only: `head_object` the full key; never `list(prefix)` matching — `feature`/`feature-A` collide (judgment: awslabs #45).
 - Downloads verify the stored SHA-256 against file content; never trust ETag (P5). Uploads pass a file path, never an open stream — stream bodies are not replayable on retry (dekobon #301).
+- Upload is two-gated: `git bundle verify` before the bundle goes in (a prefilter — bit-flipped packs pass it, quill-router judgment) and a metadata read-back after every put (mismatch = delete + raise). A verified-but-unclonable bundle on restore is poisoned: delete that bundle key, fall back to GitHub, let the next build re-mirror — never loop on a bad object (K1/K6).
 - One object per PUT, no multipart: transfer threshold stays above bundle size; RustFS MPU under concurrency is a known weak zone (#8822/#9936). No `head_bucket` — single-object `head_object` (P14).
 - The bucket name is the `BUCKET` constant (`gh-mcp-data`); never take it from env or config — the credential's readwrite policy is bucket-wide, the hardcoded name is the guardrail.
 - S3 is opt-in: enabled only when all four `AWS_*` env vars are present AND boto3 imports; any other state is the ordinary local-only path, byte-for-byte unchanged (test asserts the subprocess sequence).
