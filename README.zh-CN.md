@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-一个只读的 [MCP](https://modelcontextprotocol.io) 服务器，让 agent 搜索**公开**的 GitHub 仓库、代码、commit、issue 和 pull request，并读取搜索结果。本地以 stdio 运行，也可作为 Docker 容器以 Streamable HTTP 提供远程 MCP 接入。共八个只读工具，没有任何写操作。
+一个只读的 [MCP](https://modelcontextprotocol.io) 服务器，让 agent 搜索**公开**的 GitHub 仓库、代码、commit、issue 和 pull request，并读取搜索结果——文件、带评论串的 issue、带 diff 和 review 的 pull request、单个 commit。本地以 stdio 运行，也可作为 Docker 容器以 Streamable HTTP 提供远程 MCP 接入。共九个 GitHub 只读工具（另有三个可选图谱工具），没有任何写操作。
 
 ```text
 search_repositories   关键词 + 限定符     →  公开仓库
@@ -11,8 +11,9 @@ search_commits        关键词 + 限定符     →  公开仓库中的 commit
 search_issues         关键词 + 限定符     →  公开仓库中的 issue
 search_pull_requests  关键词 + 限定符     →  公开仓库中的 pull request
 get_file_contents     owner/repo + 路径  →  文件、目录列表或仓库树
-get_issue             owner/repo + 编号  →  单个 issue 及其描述
-get_pull_request      owner/repo + 编号  →  单个 pull request 及其描述
+get_issue             owner/repo + 编号  →  单个 issue 及其描述，可选评论串
+get_pull_request      owner/repo + 编号  →  单个 pull request，可选文件清单、diff、review 评论与 review
+get_commit            owner/repo + sha   →  单个 commit：消息、作者、改动文件、补丁
 
 graph_build           owner/repo         →  仓库的知识图谱（可选）
 graph_query           句柄 + 问题        →  相关子图，作为回答
@@ -27,8 +28,8 @@ gh-mcp 与 pve-mcp、vuln-db-server 运行在同一个家庭实验室，曾是 [
 
 如果你想让 agent 拥有 GitHub 的全部能力，GitHub 官方的远程 MCP 服务器是正确选择。如果你只想要“搜索公开仓库、代码、issue 和 PR，然后读取它们”，官方服务器会把 40 多个工具（建仓库、推文件、合并 PR 等）带进每一次对话。本服务器是窄版本：
 
-- **八个只读工具。** 全部标注 `readOnlyHint`，没有任何写入 GitHub 的代码路径。
-- **只服务公开数据。** 仓库、issue 和 PR 查询总是携带 `is:public`，由 GitHub 在服务端过滤；代码搜索中来自私有仓库的结果会在模型看到之前被丢弃；`get_file_contents`、`get_issue` 和 `get_pull_request` 在请求内容之前会先确认仓库是公开的，否则拒绝。
+- **十二个工具，全部只读。** 九个 GitHub 读取工具加三个可选图谱工具，对 GitHub 全部标注 `readOnlyHint`，没有任何写入 GitHub 的代码路径。
+- **只服务公开数据。** 仓库、issue 和 PR 查询总是携带 `is:public`，由 GitHub 在服务端过滤；代码搜索中来自私有仓库的结果会在模型看到之前被丢弃；所有读取工具——`get_file_contents`、`get_issue`、`get_pull_request`、`get_commit`——在请求内容之前会先确认仓库是公开的，否则拒绝。
 - **输出精简。** 结果渲染成紧凑的 markdown 而不是原始 API JSON；过长的描述会被截断。
 - **异步、标准技术栈。** 基于官方 Python SDK（`mcp`）和 `httpx.AsyncClient`。
 
@@ -63,6 +64,7 @@ uvx --from git+https://github.com/raystyle/gh-mcp gh-mcp --version
 | `get_file_contents`   | 可用（速率限制更低）              | 可用   |
 | `get_issue`           | 可用（速率限制更低）              | 可用   |
 | `get_pull_request`    | 可用（速率限制更低）              | 可用   |
+| `get_commit`          | 可用（速率限制更低）              | 可用   |
 
 GitHub 要求代码搜索必须认证，所以该工具无法匿名运行。令牌决定可见范围：仅限公开仓库的令牌永远看不到私有匹配；权限更宽的令牌产生的私有匹配，在 API 允许的范围内由本服务器剔除（仓库和代码搜索结果带有可见性标志；issue 搜索结果不带，因此过滤依赖 `is:public` 限定符，由 GitHub 在服务端生效）。
 
@@ -198,13 +200,28 @@ docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-
 
 ### `get_issue` / `get_pull_request`
 
-读取公开仓库中的单个 issue 或 pull request：标题、状态、标签、作者、评论数，以及最多 100 行描述。
+读取公开仓库中的单个 issue 或 pull request：标题、状态、标签、作者、评论数，以及最多 100 行描述。`get_issue` 的 `comments` 参数可附带对话评论（最多 100 条，正文与描述同样裁剪）。传入 PR 编号时，这些是它的对话评论；diff 行上的评论是 review 评论，由 `get_pull_request` 的 `review_comments=true` 读取。`get_pull_request` 用 `detail` 分级读取改动——`none`（默认）只读描述，`stats` 加改动文件清单（文件名、状态、每文件 +增/-删行，最多 100 个文件，无 patch 文本），`full_patch` 再加完整 diff 原文本（diff 代码块，2 万字符裁剪）；另有 `review_comments=true` 读 diff 上的行内评论（文件、行号、作者、正文），`reviews=true` 读已提交的 review（状态、作者、摘要）。
 
 | 参数                        | 类型   | 默认值 | 说明                                    |
 | --------------------------- | ------ | ------ | --------------------------------------- |
 | `owner`                     | string | —      | 必填                                    |
 | `repo`                      | string | —      | 必填                                    |
 | `issue_number` / `pull_number` | int | —      | 必填；issue/PR URL 中的编号             |
+| `comments`（get_issue）     | bool   | `false` | 附带对话评论，最多 100 条              |
+| `detail`（get_pull_request）| string | `none`  | `none`、`stats`、`full_patch`          |
+| `review_comments`（get_pull_request） | bool | `false` | 附带 diff 行内评论，最多 100 条 |
+| `reviews`（get_pull_request） | bool  | `false` | 附带已提交的 review，最多 100 条      |
+
+### `get_commit`
+
+读取公开仓库中的单个 commit：消息、作者、日期和改动的文件。SHA 用 `search_commits` 找到（或从 PR 中取）；`sha` 也接受分支名或标签名，GitHub 会解析。
+
+| 参数     | 类型   | 默认值  | 说明                                                  |
+| -------- | ------ | ------- | ----------------------------------------------------- |
+| `owner`  | string | —       | 必填                                                  |
+| `repo`   | string | —       | 必填                                                  |
+| `sha`    | string | —       | 必填；commit SHA 或可解析的分支/标签名                |
+| `detail` | string | `stats` | `stats`：文件清单带 +增/-删，无 patch。`full_patch`：再加每文件 patch，共用 2 万字符预算。`none`：仅消息与元数据 |
 
 ### `get_file_contents`
 
@@ -226,7 +243,7 @@ docker run -d --name gh-mcp --restart unless-stopped -p 8080:8080   -v ~/srv/gh-
 | `start_line` | int            | 1       | 起始行；目录时忽略                          |
 | `end_line`   | int 或 null    | `null`  | 结束行；目录时忽略                          |
 
-搜索类工具返回 markdown：头部是结果窗口和总数，每条结果一段，结尾在有更多页或隐藏了私有匹配时给出提示。大文件按窗口返回：头部说明当前显示的行以及续读所需的 `start_line`。二进制文件和超过 1 MB 的文件（GitHub 该端点的上限）会被拒绝并说明原因。递归树最多显示 400 个条目；可用 `path` 收窄。issue 或 pull request 的描述最多显示前 100 行，其余部分可按提示访问 URL 阅读。
+搜索类工具返回 markdown：头部是结果窗口和总数，每条结果一段，结尾在有更多页或隐藏了私有匹配时给出提示。大文件按窗口返回：头部说明当前显示的行以及续读所需的 `start_line`。二进制文件和超过 1 MB 的文件（GitHub 该端点的上限）会被拒绝并说明原因。递归树最多显示 400 个条目；可用 `path` 收窄。issue 或 pull request 的描述最多显示前 100 行，其余部分可按提示访问 URL 阅读；评论正文同享 100 行纪律。diff 文本——PR 的 `full_patch`、commit 的每文件 patch——是 diff 代码块里的原文本（绝不 JSON 转义），2 万字符预算，裁剪时提示去 URL 读取、且 `detail=stats` 的文件清单不受影响；每条截断提示都写明缺了什么、去哪里读。
 
 ## 图谱工具（可选）
 
@@ -261,7 +278,7 @@ export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_ENDPOINT_URL=https://
 
 ## Agent skill
 
-[`skills/gh-research/`](skills/gh-research/) 是标准 [Agent Skills](https://agentskills.io) 格式的技能，把十一个工具组织成先例研究工作流：搜索定位 → 读取理解 → 图谱分析，附测试用例分析与错误恢复模式。可装进任何兼容 skills 的 agent（Claude Code、Cursor 等）：
+[`skills/gh-research/`](skills/gh-research/) 是标准 [Agent Skills](https://agentskills.io) 格式的技能，把十二个工具组织成先例研究工作流：搜索定位 → 读取理解 → 图谱分析，附测试用例分析与错误恢复模式。可装进任何兼容 skills 的 agent（Claude Code、Cursor 等）：
 
 ```bash
 npx skills add raystyle/gh-mcp
@@ -304,7 +321,7 @@ docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
 
 ## 速率限制
 
-GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue 和 PR 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求。`get_file_contents`、`get_issue` 和 `get_pull_request` 并发发出两个请求——可见性检查与内容请求——并优先返回可见性错误，因为这些端点不告知仓库是否私有。
+GitHub 对搜索类 API 与一般 API 分别限速：有令牌时仓库搜索每分钟 30 次、issue/PR 搜索每分钟 30 次、commit 搜索每分钟 30 次、代码搜索每分钟 10 次（无令牌均为每分钟 10 次）。文件、目录树、issue、PR 和 commit 端点走一般限速：有令牌每小时 5,000 次，无令牌每小时 60 次。触发限速时，工具返回的错误会说明还需等待多久。每次搜索是一个 GitHub 请求。每个读取工具（`get_file_contents`、`get_issue`、`get_pull_request`、`get_commit`）并发发出可见性检查与内容请求（每个要求的视图一个请求），并优先返回可见性错误，因为这些端点不告知仓库是否私有。
 
 ## 开发
 

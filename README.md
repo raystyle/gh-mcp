@@ -2,7 +2,7 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
-A read-only [MCP](https://modelcontextprotocol.io) server that lets an agent search **public** GitHub repositories, code, issues and pull requests, and read what it finds. It runs over stdio for local use, and as a Docker container speaking Streamable HTTP for remote MCP access. It exposes seven read-only tools and nothing that can write.
+A read-only [MCP](https://modelcontextprotocol.io) server that lets an agent search **public** GitHub repositories, code, commits, issues and pull requests, and read what it finds — files, issues with their comment threads, pull requests with their diffs and reviews, and single commits. It runs over stdio for local use, and as a Docker container speaking Streamable HTTP for remote MCP access. It exposes nine read-only GitHub tools (plus three optional graph tools) and nothing that can write.
 
 ```text
 search_repositories   keyword + qualifiers  →  public repositories
@@ -11,8 +11,9 @@ search_commits        keyword + qualifiers  →  commits in public repositories
 search_issues         keyword + qualifiers  →  issues in public repositories
 search_pull_requests  keyword + qualifiers  →  pull requests in public repositories
 get_file_contents     owner/repo + path     →  a file, a directory listing, or a repository tree
-get_issue             owner/repo + number   →  one issue, with its description
-get_pull_request      owner/repo + number   →  one pull request, with its description
+get_issue             owner/repo + number   →  one issue, with description and (on request) comments
+get_pull_request      owner/repo + number   →  one pull request, with description, files, diff, review comments and reviews on request
+get_commit            owner/repo + sha      →  one commit: message, author, touched files, patches
 
 graph_build           owner/repo            →  a knowledge graph of the repository (optional)
 graph_query           handle + question     →  the relevant subgraph, as the answer
@@ -27,8 +28,8 @@ gh-mcp runs alongside pve-mcp and vuln-db-server in the same home lab, and was a
 
 GitHub's own remote MCP server is the right tool if you want all of GitHub in your agent. If you only want "find public repos, code, commits, issues and PRs, then read them", it brings 40+ tools (creating repositories, pushing files, merging pull requests) into every conversation. This server is the narrow version:
 
-- **Eight read-only tools.** All are annotated `readOnlyHint`; there is no code path that writes to GitHub.
-- **Public only.** Repository, issue and pull request queries always carry `is:public`, so GitHub filters them server-side. Code results that come from private repositories are dropped before the model sees them, and `get_file_contents`, `get_issue` and `get_pull_request` refuse any repository that is not public before they ask for content.
+- **Twelve tools, all read-only.** Nine GitHub reads plus three optional graph tools, all annotated `readOnlyHint` with respect to GitHub; there is no code path that writes to GitHub.
+- **Public only.** Repository, issue and pull request queries always carry `is:public`, so GitHub filters them server-side. Code results that come from private repositories are dropped before the model sees them, and every read tool — `get_file_contents`, `get_issue`, `get_pull_request`, `get_commit` — refuses any repository that is not public before it asks for content.
 - **Small output.** Results are rendered as compact markdown instead of raw API JSON; long descriptions are clipped.
 - **Async, standard stack.** Built on the official Python SDK (`mcp`) and `httpx.AsyncClient`.
 
@@ -63,6 +64,7 @@ The token is read from the environment when the server starts: `GITHUB_PAT`, or 
 | `get_file_contents`   | Works (lower GitHub rate limits)   | Works        |
 | `get_issue`           | Works (lower GitHub rate limits)   | Works        |
 | `get_pull_request`    | Works (lower GitHub rate limits)   | Works        |
+| `get_commit`          | Works (lower GitHub rate limits)   | Works        |
 
 GitHub requires authentication for code search, which is why that tool cannot run anonymously. The token decides what is reachable: a token limited to public repositories never sees private matches, while a broader token's private matches are removed by this server where the API allows it (repository and code search items carry a visibility flag; issue search items do not, so filtering there relies on the `is:public` qualifier, which GitHub applies server-side).
 
@@ -201,13 +203,28 @@ Search issues (or pull requests) in public repositories. `query` takes GitHub's 
 
 ### `get_issue` / `get_pull_request`
 
-Read one issue or pull request in a public repository: title, state, labels, author, comment count and up to 100 lines of the description.
+Read one issue or pull request in a public repository: title, state, labels, author, comment count and up to 100 lines of the description. `get_issue` takes `comments` to also read the conversation comments (up to 100, each body clipped like a description). For a pull request number, those are its conversation comments; comments on diff lines are review comments, which `get_pull_request` reads with `review_comments=true`. `get_pull_request` takes a `detail` level for the changes — `none` (default) reads the description only, `stats` adds the changed-file list (name, status, +adds/-dels per file, up to 100 files, no patch text), `full_patch` adds the full diff as raw text in a diff code block, clipped to 20,000 characters — plus `review_comments=true` for the inline comments on the diff (file, line, author, body) and `reviews=true` for the submitted reviews (state, author, summary).
 
 | Parameter      | Type   | Default | Notes                                     |
 | -------------- | ------ | ------- | ----------------------------------------- |
 | `owner`        | string | —       | Required                                  |
 | `repo`         | string | —       | Required                                  |
 | `issue_number` / `pull_number` | int | — | Required; the number in the issue/PR URL |
+| `comments` (get_issue) | bool | `false` | Include the conversation comments, up to 100 |
+| `detail` (get_pull_request) | string | `none` | `none`, `stats`, `full_patch`            |
+| `review_comments` (get_pull_request) | bool | `false` | Include inline diff comments, up to 100  |
+| `reviews` (get_pull_request) | bool | `false` | Include submitted reviews, up to 100     |
+
+### `get_commit`
+
+Read one commit of a public repository: message, author, date, and the files it touched. Find the SHA with `search_commits` (or take it from a PR); `sha` also accepts a branch or tag name, which GitHub resolves.
+
+| Parameter | Type   | Default | Notes                                                |
+| --------- | ------ | ------- | ---------------------------------------------------- |
+| `owner`   | string | —       | Required                                             |
+| `repo`    | string | —       | Required                                             |
+| `sha`     | string | —       | Required; commit SHA or a resolvable branch/tag name |
+| `detail`  | string | `stats` | `stats`: files with +adds/-dels, no patches. `full_patch`: also each file's patch, within a shared 20,000-character budget. `none`: message and metadata only |
 
 ### `get_file_contents`
 
@@ -229,7 +246,7 @@ Read a text file, list a directory, or show a repository tree in a public reposi
 | `start_line` | int           | 1       | First line to return; ignored for directories               |
 | `end_line`   | int or null   | `null`  | Last line to return; ignored for directories                |
 
-The search tools return markdown: a header with the result window and total, one entry per result, and a note when more pages exist or when private matches were hidden. Large files come back in windows: the header says which lines are shown and which `start_line` continues. Binary files and files over 1 MB (GitHub's limit for this endpoint) are refused with a message that says so. A recursive tree shows at most 400 entries; narrow it with `path`. An issue or pull request description is clipped to its first 100 lines, with a note pointing to the URL for the rest.
+The search tools return markdown: a header with the result window and total, one entry per result, and a note when more pages exist or when private matches were hidden. Large files come back in windows: the header says which lines are shown and which `start_line` continues. Binary files and files over 1 MB (GitHub's limit for this endpoint) are refused with a message that says so. A recursive tree shows at most 400 entries; narrow it with `path`. An issue or pull request description is clipped to its first 100 lines, with a note pointing to the URL for the rest. Comment bodies follow the same 100-line discipline. Diff text — a pull request's `full_patch`, or a commit's file patches — is raw text in diff code blocks (never JSON-escaped) with a 20,000-character budget and a note pointing at the URL and at `detail=stats` when clipped; the file lists themselves are unaffected by diff clipping. Every truncation note says what is missing and where to read it.
 
 ## Graph tools (optional)
 
@@ -264,7 +281,7 @@ Local disk stays bounded: `GH_MCP_REPO_CACHE_MB` (default 2048, `0` disables) ev
 
 ## Agent skill
 
-[`skills/gh-research/`](skills/gh-research/) is a standard [Agent Skills](https://agentskills.io)-format skill that turns the eleven tools into a precedent-research workflow: locate with search, understand with reads, analyze with graphs, plus test-suite-analysis and error-recovery patterns. Install it into any skills-compatible agent (Claude Code, Cursor, and others):
+[`skills/gh-research/`](skills/gh-research/) is a standard [Agent Skills](https://agentskills.io)-format skill that turns the twelve tools into a precedent-research workflow: locate with search, understand with reads, analyze with graphs, plus test-suite-analysis and error-recovery patterns. Install it into any skills-compatible agent (Claude Code, Cursor, and others):
 
 ```bash
 npx skills add raystyle/gh-mcp
@@ -307,7 +324,7 @@ docker run -d --name openobserve --restart unless-stopped -p 5080:5080 \
 
 ## Limits
 
-GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue and pull request endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request. `get_file_contents`, `get_issue` and `get_pull_request` issue two requests in parallel — a visibility check and the content — and surface the visibility error first, because those endpoints do not say whether a repository is private.
+GitHub rate limits search separately from the rest of the API: 30 requests per minute for repository search, 30 for issue/PR search, 30 for commit search and 10 for code search with a token (10 per minute without one). The file, tree, issue, pull request and commit endpoints use GitHub's general limit instead: 5,000 requests per hour with a token and 60 per hour without one. When a limit is hit, the tool returns an error that says how long to wait. Each search call is one GitHub request. Every read tool (`get_file_contents`, `get_issue`, `get_pull_request`, `get_commit`) issues its visibility check and content request(s) in parallel — one request per requested view — and surfaces the visibility error first, because those endpoints do not say whether a repository is private.
 
 ## Development
 

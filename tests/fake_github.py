@@ -108,6 +108,97 @@ def error(status: int, message: str = "", headers: dict[str, str] | None = None,
     return httpx.Response(status, json={"message": message, **body}, headers=headers)
 
 
+def pull_file(
+    filename: str = "src/a.py",
+    status: str = "modified",
+    additions: int = 10,
+    deletions: int = 2,
+    changes: int = 12,
+    patch: str | None = "@@ -1 +1 @@\n-x = 1\n+x = 2\n",
+) -> dict[str, Any]:
+    """A `/repos/{}/{}/pulls/{n}/files` entry, or one file of a commit response."""
+    item: dict[str, Any] = {
+        "filename": filename,
+        "status": status,
+        "additions": additions,
+        "deletions": deletions,
+        "changes": changes,
+    }
+    if patch is not None:
+        item["patch"] = patch
+    return item
+
+
+def comment(
+    body: str = "Reproduced on 3.11 — it needs the race from two concurrent calls.",
+    user: str = "alice",
+    created_at: str = "2026-01-05T06:07:08Z",
+) -> dict[str, Any]:
+    """A `/repos/{}/{}/issues/{n}/comments` entry: the conversation of an issue or PR."""
+    return {"user": {"login": user}, "created_at": created_at, "body": body}
+
+
+def review_comment(
+    path: str = "src/a.py",
+    line: int = 42,
+    user: str = "carol",
+    body: str = "This needs a lock around the reuse.",
+) -> dict[str, Any]:
+    """A `/repos/{}/{}/pulls/{n}/comments` entry: an inline comment on the diff."""
+    return {"path": path, "line": line, "user": {"login": user}, "body": body, "diff_hunk": "@@ -40,3 +40,3 @@"}
+
+
+def review(
+    state: str = "CHANGES_REQUESTED",
+    user: str = "carol",
+    body: str = "Race condition in the pool; one more pass please.",
+    submitted_at: str = "2026-01-06T07:08:09Z",
+) -> dict[str, Any]:
+    """A `/repos/{}/{}/pulls/{n}/reviews` entry: a submitted review."""
+    return {"state": state, "user": {"login": user}, "body": body, "submitted_at": submitted_at}
+
+
+def commit_detail(
+    sha: str = "a" * 40,
+    full_name: str = "owner/repo",
+    message: str = "fix: close race in connection pool\n\nThe pool reused a closed\nconnection under load.",
+    author_name: str = "alice",
+    date: str = "2026-03-04T05:06:07Z",
+    files: list[dict[str, Any]] | None = None,
+    additions: int = 12,
+    deletions: int = 3,
+) -> dict[str, Any]:
+    """A `/repos/{}/{}/commits/{sha}` response."""
+    return {
+        "sha": sha,
+        "html_url": f"https://github.com/{full_name}/commit/{sha}",
+        "author": {"login": author_name},
+        "commit": {
+            "author": {"name": author_name, "date": date},
+            "committer": {"name": author_name, "date": date},
+            "message": message,
+        },
+        "stats": {"additions": additions, "deletions": deletions, "total": additions + deletions},
+        "files": files if files is not None else [pull_file()],
+    }
+
+
+def diff_response(text: str) -> httpx.Response:
+    """A `GET /repos/{}/{}/pulls/{n}` answer under the diff media type: plain text, never JSON."""
+    return httpx.Response(200, text=text, headers={"Content-Type": "application/vnd.github.diff"})
+
+
+def pull_or_diff(item: dict[str, Any], diff_text: str) -> Handler:
+    """Answer `/pulls/{n}` twice: JSON for the record, raw text for the diff media type."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("Accept") == "application/vnd.github.diff":
+            return diff_response(diff_text)
+        return httpx.Response(200, json=item)
+
+    return handler
+
+
 def commit(
     sha: str = "a" * 40,
     full_name: str = "owner/repo",

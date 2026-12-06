@@ -11,6 +11,7 @@ import asyncio
 import base64
 import binascii
 import time
+from collections.abc import Coroutine, Mapping
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -44,11 +45,25 @@ MAX_BODY_LINES = 100
 MAX_BODY_CHARS = 8_000
 """Characters of an issue or pull request description shown at most."""
 
+MAX_DIFF_CHARS = 20_000
+"""Characters of diff text shown at most (the diff itself is not paginated)."""
+
+MAX_PR_FILES = 100
+"""Pull request files listed per call (per_page=100, single page)."""
+
+MAX_COMMENTS = 100
+"""Issue comments, review comments or reviews listed per call (per_page=100, single page)."""
+
+MAX_COMMIT_FILES = 300
+"""GitHub caps the file list of one commit response at this many entries."""
+
 RepoSort = Literal["best", "stars", "forks", "help-wanted-issues", "updated"]
 IssueSort = Literal["best", "comments", "reactions", "created", "updated"]
 CommitSort = Literal["best", "author-date", "committer-date"]
 IssueKind = Literal["issue", "pull_request"]
 Order = Literal["desc", "asc"]
+PullDetail = Literal["none", "stats", "full_patch"]
+CommitDetail = Literal["none", "stats", "full_patch"]
 
 
 class GitHubError(Exception):
@@ -93,6 +108,20 @@ def _is_public_issue(item: dict[str, Any]) -> bool:
     return bool(owner_repo) and "/" in owner_repo
 
 
+def _login(item: dict[str, Any]) -> str:
+    return str((item.get("user") or {}).get("login") or "")
+
+
+def _file_counts(data: dict[str, Any]) -> list[int] | None:
+    additions, deletions = data.get("additions"), data.get("deletions")
+    if additions is None or deletions is None:
+        return None
+    try:
+        return [int(additions), int(deletions)]
+    except (TypeError, ValueError):
+        return None
+
+
 def _body_clip(text: str) -> dict[str, Any]:
     """Clip a description to a line and character budget."""
     lines = _split_lines(text)
@@ -110,6 +139,16 @@ def _body_clip(text: str) -> dict[str, Any]:
         "lines": shown,
         "truncated": len(shown) < len(lines),
     }
+
+
+def _diff_clip(text: str) -> dict[str, Any]:
+    """Clip diff text to a character budget, cutting at the last complete line that fits."""
+    if len(text) <= MAX_DIFF_CHARS:
+        return {"text": text, "total_chars": len(text), "truncated": False}
+    window = text[:MAX_DIFF_CHARS]
+    cut = window.rfind("\n")
+    shown = window if cut < 0 else window[:cut]  # a monster first line still shows its start
+    return {"text": shown, "total_chars": len(text), "truncated": True}
 
 
 def _split_rate_limited(response: httpx.Response) -> tuple[bool, str]:
@@ -196,7 +235,7 @@ def human_size(size: int) -> str:
 
 
 class GitHubClient:
-    """A thin async wrapper over ``GET /search/repositories`` and ``GET /search/code``."""
+    """A thin async wrapper over the public GitHub REST endpoints this server exposes."""
 
     def __init__(
         self,
@@ -429,57 +468,249 @@ class GitHubClient:
             "hidden_private": len(raw) - len(items),
         }
 
-    async def get_issue(self, owner: str, repo: str, number: int) -> dict[str, Any]:
-        """Read one issue in a public repository, with its description body."""
-        return await self._issue_or_pull(owner, repo, number, "issues")
+    async def get_issue(self, owner: str, repo: str, number: int, *, comments: bool = False) -> dict[str, Any]:
+        """Read one issue in a public repository, with its description body.
 
-    async def get_pull_request(self, owner: str, repo: str, number: int) -> dict[str, Any]:
-        """Read one pull request in a public repository, with its description body."""
-        return await self._issue_or_pull(owner, repo, number, "pulls")
+        With ``comments=True``, the conversation comments follow (the same endpoint
+        serves a pull request's conversation comments too).
+        """
+        return await self._issue_or_pull(owner, repo, number, "issues", comments=comments)
 
-    async def _issue_or_pull(self, owner: str, repo: str, number: int, endpoint: str) -> dict[str, Any]:
+    async def get_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        *,
+        detail: PullDetail = "none",
+        review_comments: bool = False,
+        reviews: bool = False,
+    ) -> dict[str, Any]:
+        """Read one pull request in a public repository, with its description body.
+
+        ``detail`` adds the changed-file list (``stats``) or that plus the full diff
+        text (``full_patch``); ``review_comments`` and ``reviews`` add the inline
+        review comments and the submitted reviews.
+        """
+        return await self._issue_or_pull(
+            owner,
+            repo,
+            number,
+            "pulls",
+            detail=detail,
+            review_comments=review_comments,
+            reviews=reviews,
+        )
+
+    async def _issue_or_pull(
+        self,
+        owner: str,
+        repo: str,
+        number: int,
+        endpoint: str,
+        *,
+        comments: bool = False,
+        detail: PullDetail = "none",
+        review_comments: bool = False,
+        reviews: bool = False,
+    ) -> dict[str, Any]:
         owner, repo = _repo_names(owner, repo)
         if number < 1:
             raise GitHubError(f"number must be 1 or greater, got {number}.")
         # Same visibility check as get_file_contents: the issues/pulls endpoints do not
-        # reveal visibility. Both requests go out concurrently; the check's error is
-        # the one surfaced for private repositories (their content call 404s anyway).
-        check_task = asyncio.ensure_future(self._require_public(owner, repo))
-        try:
-            data_task = asyncio.ensure_future(
-                self._get(
-                    f"/repos/{owner}/{repo}/{endpoint}/{number}",
-                    {},
-                    not_found=(
-                        f"No {'issue' if endpoint == 'issues' else 'pull request'} #{number} found in {owner}/{repo}. "
-                        "Check the number, or whether it is the other kind."
-                    ),
-                )
+        # reveal visibility. Every request goes out concurrently; the check's error is
+        # the one surfaced for private repositories (their content calls 404 anyway).
+        what = "issue" if endpoint == "issues" else "pull request"
+        not_found = f"No {what} #{number} found in {owner}/{repo}. Check the number, or whether it is the other kind."
+        jobs: dict[str, Coroutine[Any, Any, Any]] = {
+            "item": self._get(f"/repos/{owner}/{repo}/{endpoint}/{number}", {}, not_found=not_found)
+        }
+        if comments:
+            # PR conversation comments live on the issues endpoint too; only inline
+            # review comments on the diff live on /pulls/{n}/comments.
+            jobs["issue_comments"] = self._get(f"/repos/{owner}/{repo}/issues/{number}/comments", {"per_page": MAX_COMMENTS})
+        if detail != "none":
+            jobs["files"] = self._get(
+                f"/repos/{owner}/{repo}/pulls/{number}/files",
+                {"per_page": MAX_PR_FILES},
+                not_found=not_found,
             )
-            check_result, data_result = await asyncio.gather(check_task, data_task, return_exceptions=True)
-        finally:
-            if not check_task.done():
-                check_task.cancel()
-        if isinstance(check_result, BaseException):
-            raise check_result
-        if isinstance(data_result, BaseException):
-            raise data_result
-        data = data_result
-        body = _body_clip(str(data.get("body") or ""))
-        return {
+        if detail == "full_patch":
+            # The raw diff of the same endpoint under a different media type: plain
+            # text, never JSON-wrapped (a JSON round-trip inflates diffs badly).
+            jobs["diff"] = self._get_text(
+                f"/repos/{owner}/{repo}/pulls/{number}",
+                accept="application/vnd.github.diff",
+                not_found=not_found,
+            )
+        if review_comments:
+            jobs["review_comments"] = self._get(
+                f"/repos/{owner}/{repo}/pulls/{number}/comments",
+                {"per_page": MAX_COMMENTS},
+                not_found=not_found,
+            )
+        if reviews:
+            jobs["reviews"] = self._get(
+                f"/repos/{owner}/{repo}/pulls/{number}/reviews",
+                {"per_page": MAX_COMMENTS},
+                not_found=not_found,
+            )
+        data = await self._gather_checked(owner, repo, jobs)
+        item = data["item"]
+        result: dict[str, Any] = {
             "owner": owner,
             "repo": repo,
             "number": number,
-            "title": str(data.get("title") or ""),
-            "state": str(data.get("state") or ""),
-            "user": (data.get("user") or {}).get("login", ""),
-            "created_at": str(data.get("created_at") or ""),
-            "updated_at": str(data.get("updated_at") or ""),
-            "closed_at": data.get("closed_at"),
-            "labels": [str(label.get("name", "")) for label in data.get("labels") or [] if isinstance(label, dict)],
-            "comments": int(data.get("comments") or 0),
-            "html_url": str(data.get("html_url") or ""),
-            "body": body,
+            "title": str(item.get("title") or ""),
+            "state": str(item.get("state") or ""),
+            "user": _login(item),
+            "created_at": str(item.get("created_at") or ""),
+            "updated_at": str(item.get("updated_at") or ""),
+            "closed_at": item.get("closed_at"),
+            "labels": [str(label.get("name", "")) for label in item.get("labels") or [] if isinstance(label, dict)],
+            "comments": int(item.get("comments") or 0),
+            "html_url": str(item.get("html_url") or ""),
+            "body": _body_clip(str(item.get("body") or "")),
+            "is_pull_request": bool(item.get("pull_request")) or endpoint == "pulls",
+        }
+        if "issue_comments" in data:
+            raw = [entry for entry in data["issue_comments"] or [] if isinstance(entry, dict)]
+            result["issue_comments"] = {
+                "items": [
+                    {
+                        "user": _login(entry),
+                        "created_at": str(entry.get("created_at") or ""),
+                        "body": _body_clip(str(entry.get("body") or "")),
+                    }
+                    for entry in raw
+                ],
+                "total": max(result["comments"], len(raw)),
+                "truncated": result["comments"] > len(raw),
+            }
+        if "files" in data:
+            raw = [entry for entry in data["files"] or [] if isinstance(entry, dict)]
+            result["files"] = {
+                # The file list is the cheap view: patches are deliberately dropped
+                # here (detail=full_patch is where the diff text lives).
+                "items": [
+                    {
+                        "filename": str(entry.get("filename") or ""),
+                        "status": str(entry.get("status") or ""),
+                        "additions": int(entry.get("additions") or 0),
+                        "deletions": int(entry.get("deletions") or 0),
+                        "changes": int(entry.get("changes") or 0),
+                    }
+                    for entry in raw
+                ],
+                "total": len(raw),
+                "truncated": len(raw) >= MAX_PR_FILES,
+            }
+        if "diff" in data:
+            result["diff"] = _diff_clip(str(data["diff"]))
+        if "review_comments" in data:
+            raw = [entry for entry in data["review_comments"] or [] if isinstance(entry, dict)]
+            result["review_comments"] = {
+                "items": [
+                    {
+                        "path": str(entry.get("path") or ""),
+                        "line": entry.get("line") if entry.get("line") is not None else entry.get("original_line"),
+                        "user": _login(entry),
+                        "body": _body_clip(str(entry.get("body") or "")),
+                    }
+                    for entry in raw
+                ],
+                "truncated": len(raw) >= MAX_COMMENTS,
+            }
+        if "reviews" in data:
+            raw = [entry for entry in data["reviews"] or [] if isinstance(entry, dict)]
+            result["reviews"] = {
+                "items": [
+                    {
+                        "state": str(entry.get("state") or ""),
+                        "user": _login(entry),
+                        "body": _body_clip(str(entry.get("body") or "")),
+                    }
+                    for entry in raw
+                ],
+                "truncated": len(raw) >= MAX_COMMENTS,
+            }
+        return result
+
+    async def get_commit(
+        self,
+        owner: str,
+        repo: str,
+        sha: str,
+        *,
+        detail: CommitDetail = "stats",
+    ) -> dict[str, Any]:
+        """Read one commit of a public repository: message, author, dates and files.
+
+        ``detail`` picks the depth: ``stats`` (default) lists the touched files with
+        their change counts, ``full_patch`` adds each file's patch as diff text,
+        ``none`` keeps the metadata only.
+        """
+        owner, repo = _repo_names(owner, repo)
+        sha = sha.strip()
+        if not sha or len(sha) > 100 or any(ch.isspace() for ch in sha):
+            raise GitHubError(f"sha must be a commit SHA or ref name without whitespace, got {sha!r}.")
+        not_found = f"No commit `{sha[:10]}` found in {owner}/{repo}. Check the SHA, or whether it is a branch or tag name instead."
+        jobs: dict[str, Coroutine[Any, Any, Any]] = {
+            "commit": self._get(
+                f"/repos/{owner}/{repo}/commits/{quote(sha, safe='')}",
+                {},
+                not_found=not_found,
+            )
+        }
+        data = await self._gather_checked(owner, repo, jobs)
+        commit = data["commit"]
+        info = commit.get("commit") or {}
+        author = info.get("author") or {}
+        raw_files = [entry for entry in commit.get("files") or [] if isinstance(entry, dict)]
+        files: list[dict[str, Any]] = []
+        patch_chars = 0
+        patches_stopped = False
+        for entry in raw_files[:MAX_COMMIT_FILES]:
+            item: dict[str, Any] = {
+                "filename": str(entry.get("filename") or ""),
+                "status": str(entry.get("status") or ""),
+                "additions": int(entry.get("additions") or 0),
+                "deletions": int(entry.get("deletions") or 0),
+                "changes": int(entry.get("changes") or 0),
+            }
+            if detail == "full_patch" and not patches_stopped:
+                patch = str(entry.get("patch") or "")
+                if patch:
+                    # One shared character budget for every patch of the commit:
+                    # when it runs out, the remaining files stay listed without them.
+                    if patch_chars + len(patch) <= MAX_DIFF_CHARS:
+                        item["patch"] = patch
+                        patch_chars += len(patch)
+                    elif patch_chars == 0:  # the first patch alone exceeds the budget
+                        item["patch"] = _diff_clip(patch)["text"]
+                        item["patch_clipped"] = True
+                        patch_chars = MAX_DIFF_CHARS
+                    else:
+                        patches_stopped = True
+            files.append(item)
+        stats = _file_counts(commit.get("stats") or {})
+        return {
+            "owner": owner,
+            "repo": repo,
+            "sha": str(commit.get("sha") or sha),
+            "message": _body_clip(str(info.get("message") or "")),
+            "author": str(author.get("name") or "") or _login(commit),
+            "author_date": str(author.get("date") or ""),
+            "html_url": str(commit.get("html_url") or ""),
+            "stats": {"additions": stats[0], "deletions": stats[1]} if stats else None,
+            "files": {
+                "items": files,
+                "total": len(raw_files),
+                "truncated": len(raw_files) > MAX_COMMIT_FILES,
+                "patches_stopped": patches_stopped,
+            }
+            if detail != "none"
+            else None,
         }
 
     async def require_public(self, owner: str, repo: str) -> dict[str, Any]:
@@ -497,6 +728,33 @@ class GitHubClient:
         if info.get("private", True):  # a missing flag counts as not public
             raise GitHubError(f"{owner}/{repo} is not a public repository. Only public repositories are served.")
         return info
+
+    async def _gather_checked(
+        self,
+        owner: str,
+        repo: str,
+        jobs: Mapping[str, Coroutine[Any, Any, Any]],
+    ) -> dict[str, Any]:
+        """Run the visibility check alongside every content job, concurrency-style.
+
+        The check gates the response, not the requests: a private repository's
+        content calls 404 at GitHub either way, and the check's error is the one
+        surfaced. With several jobs pending, any content error still wins over
+        a lost race with a late-checking-visibility request.
+        """
+        check = asyncio.ensure_future(self._require_public(owner, repo))
+        try:
+            results = await asyncio.gather(check, *jobs.values(), return_exceptions=True)
+        finally:
+            if not check.done():
+                check.cancel()
+        check_result, job_results = results[0], results[1:]
+        if isinstance(check_result, BaseException):
+            raise check_result  # a private or missing repository refuses before any content
+        for result in job_results:
+            if isinstance(result, BaseException):
+                raise result  # first content error in the caller's job order
+        return dict(zip(jobs.keys(), job_results, strict=True))
 
     async def _tree(self, owner: str, repo: str, path: str, shown_ref: str) -> dict[str, Any]:
         data = await self._get(
@@ -644,3 +902,24 @@ class GitHubClient:
         if not isinstance(payload, (dict, list)):  # directory listings are JSON arrays
             raise GitHubError("GitHub API returned an unexpected response shape.")
         return payload
+
+    async def _get_text(
+        self,
+        path: str,
+        *,
+        accept: str,
+        not_found: str | None = None,
+    ) -> str:
+        """Fetch an endpoint as raw text (diff media types), never JSON-wrapped."""
+        headers = {"Accept": accept}
+        try:
+            response = await self._client.get(path, params={}, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise GitHubError(f"GitHub API timed out ({type(exc).__name__}). Try again or narrow the query.") from exc
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"Cannot reach the GitHub API. {_describe(exc)}") from exc
+        if response.status_code == 404 and not_found:
+            raise GitHubError(not_found, status_code=404)
+        if response.status_code != 200:
+            raise GitHubError(_error_message(response, path), status_code=response.status_code)
+        return response.text
