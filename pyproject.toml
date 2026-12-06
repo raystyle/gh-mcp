@@ -53,7 +53,7 @@ ignore = [
     "PLR0917",  # private helpers pass their data through positionally
     "PLC0415",  # OTLP imports stay inside functions: the extras are optional
     "PLW0603",  # observe._initialized is a deliberate module-level latch
-    "PLR0915",  # create_server registers eleven tools; splitting it would not help
+    "PLR0915",  # create_server registers twelve tools; splitting it would not help
 ]
 
 [tool.ruff.format]

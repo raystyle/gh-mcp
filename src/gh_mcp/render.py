@@ -338,7 +338,7 @@ def commit(result: dict[str, Any]) -> str:
         with_patch = sum(1 for item in files["items"] if item.get("patch"))
         lines.append(
             f"Patches are shown for the first {with_patch} file(s), within a {MAX_DIFF_CHARS:,}-character budget; "
-            "the remaining files are listed without theirs."
+            "the remaining files are listed without theirs (the URL above shows every one)."
         )
     return "\n".join(lines) + "\n"
 

@@ -706,7 +706,7 @@ class GitHubClient:
             "files": {
                 "items": files,
                 "total": len(raw_files),
-                "truncated": len(raw_files) > MAX_COMMIT_FILES,
+                "truncated": len(raw_files) >= MAX_COMMIT_FILES,
                 "patches_stopped": patches_stopped,
             }
             if detail != "none"

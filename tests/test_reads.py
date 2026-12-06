@@ -465,6 +465,20 @@ async def test_file_count_over_the_api_cap_is_truncated_with_a_note():
 
 
 @pytest.mark.anyio
+async def test_file_count_exactly_at_the_api_cap_is_flagged():
+    """GitHub returns at most 300 files — hitting the cap exactly means there may be more."""
+    files = [pull_file(filename=f"f{n}.py", patch=None) for n in range(MAX_COMMIT_FILES)]
+    table = {
+        REPO: public,
+        COMMIT: static(commit_detail(files=files, additions=0, deletions=0)),
+    }
+    async with FakeGitHub(routes(table)).client() as client:
+        result = await client.get_commit("o", "r", "a" * 40)
+    assert result["files"]["total"] == MAX_COMMIT_FILES
+    assert result["files"]["truncated"] is True  # >= semantics: the cap itself signals "may be more"
+
+
+@pytest.mark.anyio
 async def test_get_commit_not_found_and_bad_sha():
     table = {
         REPO: public,

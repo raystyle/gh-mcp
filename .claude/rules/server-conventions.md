@@ -26,4 +26,4 @@ paths:
 - Tests script subprocess boundaries (fake_run/fake_github) and never hit the network; the release workflow runs tests before the image build and the CI matrix covers 3.10–3.12 — an API that is 3.12+ only needs the compat branch (judgment: `onexc` TypeError caught only by the 3.10 matrix).
 - Tests first: a behavior change lands with its test in the same commit; verify-style review (independent read of diff + fresh command runs) is the gate, author self-report is not.
 - Version bumps touch the trio together: `pyproject.toml`, `uv.lock`, and the CHANGELOG section header — a release with an unresected Unreleased block is a documentation debt, not a style choice.
-- The skills/ directory ships an agentskills.io-format skill (`gh-research`); its eleven-tool inventory must stay in sync with the tool surface — a new tool or a renamed tool updates SKILL.md in the same change.
+- The skills/ directory ships an agentskills.io-format skill (`gh-research`); its twelve-tool inventory must stay in sync with the tool surface — a new tool or a renamed tool updates SKILL.md in the same change.
