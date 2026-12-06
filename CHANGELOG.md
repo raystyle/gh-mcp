@@ -12,6 +12,11 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
   - New tool `get_commit`: message, author, date and the touched files (up to 300, GitHub's cap) with a `detail` level — `stats` (default, no patches), `full_patch` (per-file patches within a shared 20,000-character budget), `none` (metadata only). Comment bodies follow the existing 100-line description discipline.
 - The visibility check now runs alongside every requested view's request concurrently (same get_file_contents pattern); a private repository is still refused before any content is returned.
 
+### Fixed
+
+- S3 mirror poisoning, upload side: a freshly created bundle must pass `git bundle verify` against the clone that produced it before it is uploaded (a working clone that cannot vouch for its own bundle is damaged and was previously mirrored anyway), and `S3Store.upload` now reads the object's SHA-256 metadata back after the PUT and compares it with the local hash — a mismatch deletes the object and fails the build instead of leaving a bad copy in the store. verify checks prerequisite satisfiability only (bit-flipped packs can pass it), which is why the read-back exists as the second gate.
+- S3 mirror poisoning, restore side: a mirrored bundle whose SHA-256 verifies byte-perfect but that git still cannot clone is treated as a poisoned object — the bundle is deleted from the store (graph.json stays, it is small and independent) and the build falls back to the ordinary GitHub clone, which re-mirrors a good bundle on success. Transport damage (a download that fails its SHA-256 check) still raises and leaves the stored object alone, since a retry may succeed; a delete failure on the poisoned bundle is logged and never blocks the fallback.
+
 ## [0.5.1] — 2026-12-05
 
 ### Fixed
