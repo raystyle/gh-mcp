@@ -4,6 +4,8 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-06
+
 ### Added
 
 - Read-surface completion, modeled on the official github/github-mcp-server tool semantics:
