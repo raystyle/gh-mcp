@@ -244,8 +244,13 @@ async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, g
     """Restore a previous build from the S3 mirror instead of cloning GitHub.
 
     Returns the restored commit, or None when this commit was never mirrored (the caller then
-    builds the ordinary way and uploads afterwards). Any failure — unreachable store, damaged
-    object, unusable bundle — raises and leaves no partial directory behind.
+    builds the ordinary way and uploads afterwards). Failures split in two (K6): a download
+    that cannot verify is transport damage — it raises and leaves the stored object alone,
+    since a retry may yet succeed — while a bundle that verified byte-perfect yet still fails
+    to clone proves the stored object itself is bad: the poisoned bundle is deleted (graph.json
+    stays — it is small and independent) and None is returned, so the caller rebuilds from
+    GitHub and the next mirror pass uploads a fresh, good bundle. Either way no partial
+    directory is left behind.
     """
     commit = await _remote_head(owner, repo)
     if commit is None:
@@ -253,6 +258,7 @@ async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, g
     bundle_path = repo_dir.parent / f".{repo}.{commit}.bundle"
     bundle_key_ = bundle_key(owner, repo, commit)
     graph_key_ = graph_key(owner, repo, commit)
+    log = logging.getLogger(__name__)
     try:
         try:
             # Both keys must exist under exactly this commit before promising a restore.
@@ -264,7 +270,21 @@ async def _restore_from_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, g
 
         code, out, err = await _run(["git", "clone", str(bundle_path), str(repo_dir)], timeout=BUILD_TIMEOUT)
         if code != 0:
-            raise GraphifyError(f"git clone from the S3 bundle of {owner}/{repo}@{commit[:10]} failed: {err or out or f'exit {code}'}")
+            # The download above verified the bundle's SHA-256 (S3Store.download raises on a
+            # mismatch or on missing metadata), so these bytes are the store's bytes — and git
+            # still cannot clone them. That is a poisoned object, not transport damage: delete
+            # it and fall back to GitHub. A failed delete is only logged — the fallback and the
+            # next mirror attempt proceed regardless.
+            log.warning(
+                "The S3 bundle %s verified byte-perfect but git cannot clone it (%s); treating it as poisoned and deleting it.",
+                bundle_key_,
+                err or out or f"exit {code}",
+            )
+            try:
+                await asyncio.to_thread(s3.delete, bundle_key_)
+            except S3StoreError as exc:
+                log.warning("Could not delete the poisoned bundle %s: %s", bundle_key_, exc)
+            return None
 
         # A clone from a HEAD-only bundle lacks .git/shallow, so git treats the missing
         # parent as corruption; with the marker it stops traversal at this commit —
@@ -290,6 +310,13 @@ async def _mirror_to_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, grap
     The bundle carries only the HEAD ref: a `--all` bundle of a depth-1 clone is
     unclonable ("remote did not send all necessary objects"), while a HEAD bundle
     restores the working tree and HEAD exactly.
+
+    Two gates stand around the upload (K1): the bundle must pass `git bundle verify`
+    against the clone that just made it — a working clone that cannot vouch for its
+    own bundle is itself damaged and must not be mirrored — and S3Store.upload reads
+    back what the store serves and compares hashes, so a mangling endpoint cannot
+    keep the bad copy. verify checks prerequisite satisfiability only (bit-flipped
+    packs can still pass it), which is why it is a pre-screen, not the only gate.
     """
     bundle_path = repo_dir.parent / f".{repo}.{commit}.bundle"
     code, out, err = await _run(
@@ -299,6 +326,16 @@ async def _mirror_to_s3(s3: S3Store, owner: str, repo: str, repo_dir: Path, grap
     try:
         if code != 0:
             raise GraphifyError(f"git bundle create for {owner}/{repo} failed: {err or out or f'exit {code}'}")
+        code, out, err = await _run(
+            ["git", "-C", str(repo_dir), "bundle", "verify", str(bundle_path)],
+            timeout=BUILD_TIMEOUT,
+        )
+        if code != 0:
+            raise GraphifyError(
+                f"git bundle verify rejected the fresh bundle of {owner}/{repo}@{commit[:10]}: "
+                f"{err or out or f'exit {code}'}. The local clone is damaged; nothing was uploaded. "
+                "Rebuild with rebuild=true to re-clone and retry."
+            )
         try:
             await asyncio.to_thread(s3.upload, bundle_key(owner, repo, commit), bundle_path)
             await asyncio.to_thread(s3.upload, graph_key(owner, repo, commit), graph_path)

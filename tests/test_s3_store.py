@@ -231,9 +231,39 @@ def test_upload_roundtrip_and_calls(tmp_path):
     s3 = store(client)
     s3.upload("owner/repo/xyz.bundle", src)
     assert client.upload_calls == ["owner/repo/xyz.bundle"]
+    assert client.head_calls == ["owner/repo/xyz.bundle"]  # the read-back checked what the store now serves
     got = tmp_path / "back"
     s3.download("owner/repo/xyz.bundle", got)
     assert got.read_bytes() == b"bundle-bytes"
+
+
+class ManglingS3Client(FakeS3Client):
+    """Serves the uploaded bytes but a dishonest sha256 metadata — the read-back must catch it."""
+
+    def upload_file(self, Filename: str, Bucket: str, Key: str, ExtraArgs: dict | None = None, Config: Any = None) -> None:
+        super().upload_file(Filename, Bucket, Key, ExtraArgs, Config)
+        data, _metadata = self.objects[Key]
+        self.objects[Key] = (data, {"sha256": "0" * 64})
+
+
+def test_upload_readback_mismatch_deletes_and_raises(tmp_path):
+    client = ManglingS3Client()
+    src = tmp_path / "payload"
+    src.write_bytes(b"bundle-bytes")
+    with pytest.raises(S3StoreError, match="upload read-back"):
+        store(client).upload("owner/repo/xyz.bundle", src)
+    assert "owner/repo/xyz.bundle" not in client.objects  # the mismatched copy did not survive
+
+
+def test_upload_readback_delete_failure_still_raises(tmp_path):
+    key = "owner/repo/xyz.bundle"
+    client = ManglingS3Client()
+    client.fail_deletes = {key: ClientError(403, "AccessDenied")}
+    src = tmp_path / "payload"
+    src.write_bytes(b"bundle-bytes")
+    with pytest.raises(S3StoreError, match="upload read-back"):  # the read-back error, not the delete failure
+        store(client).upload(key, src)
+    assert key in client.objects  # the delete failed; it was logged, and the raise still happened
 
 
 # ---------- graph_build integration (fake subprocesses + real git bundle) ----------
@@ -464,6 +494,40 @@ async def test_graph_build_s3_miss_builds_and_uploads(tmp_path, fake_run, monkey
 
 
 @pytest.mark.anyio
+async def test_graph_build_bundle_verify_gate_blocks_upload(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """K1: the fresh bundle must pass `git bundle verify` before it is uploaded. The
+    clone below cannot vouch for its own bundle (the created file is trashed), so a
+    real git verify fails — and nothing reaches the store."""
+    calls, _script = fake_run
+    _seed_github_repo(tmp_path / "seed-repo")  # a real repo to clone; its HEAD is read by the real rev-parse
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+
+    router = _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json())
+
+    async def corrupting(argv, timeout, cwd=None):
+        if len(argv) >= 6 and argv[1] == "-C" and argv[3:5] == ["bundle", "create"]:
+            code, out, err = await router(argv, timeout, cwd)  # a real bundle gets created…
+            pathlib.Path(argv[5]).write_bytes(b"definitely not a git bundle")  # …and then damaged on disk
+            return code, out, err
+        return await router(argv, timeout, cwd)
+
+    monkeypatch.setattr(gt, "_run", corrupting)
+
+    client = FakeS3Client()
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    store_db = GraphStore(tmp_path / "graphs.db")
+    with pytest.raises(gt.GraphifyError, match="bundle verify"):
+        await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+    assert any("verify" in argv for argv in calls)  # the verify really ran (real git, real failure)
+    assert client.upload_calls == []  # nothing left the machine
+    assert not client.objects
+    assert store_db.find("owner", "repo") is None  # no row without a mirror
+    assert not any(p.name.endswith(".bundle") for p in (tmp_path / "repos" / "owner").iterdir())  # temp bundle cleaned
+    store_db.close()
+
+
+@pytest.mark.anyio
 async def test_graph_build_rebuild_restores_when_mirrored(tmp_path, fake_run, monkeypatch, no_s3_env):
     """rebuild=true still restores when the mirror already holds GitHub's current HEAD:
     ls-remote names that HEAD, so a mirror hit is the latest commit — no GitHub clone,
@@ -521,7 +585,7 @@ async def test_graph_build_rebuild_rebuilds_when_mirror_is_stale(tmp_path, fake_
     result = await gt.graph_build(store_db, "owner", "repo", rebuild=True, env={"GH_MCP_DATA_DIR": str(tmp_path)})
     assert "owner/repo@" + commit[:10] in result
     kinds = [argv[1] for argv in calls if len(argv) > 1]
-    assert kinds == ["ls-remote", "clone", "extract", "-C", "-C"]  # GitHub clone + extract, rev-parse + bundle create
+    assert kinds == ["ls-remote", "clone", "extract", "-C", "-C", "-C"]  # GitHub clone + extract; rev-parse, bundle create, bundle verify
     assert bundle_key("owner", "repo", commit) in client.upload_calls  # fresh snapshot uploaded
     store_db.close()
 
@@ -545,6 +609,95 @@ async def test_graph_build_integrity_failure_cleans_up(tmp_path, fake_run, monke
     assert not (tmp_path / "repos" / "owner" / "repo").exists()
     assert store_db.find("owner", "repo") is None
     assert not any(p.name.endswith(".bundle") for p in (tmp_path / "repos" / "owner").iterdir())
+    # transport damage, not a poisoned object: the stored keys are left entirely alone
+    # (a retry may yet download intact bytes)
+    assert client.delete_calls == []
+    assert bundle_key("owner", "repo", commit) in client.objects
+    assert graph_key("owner", "repo", commit) in client.objects
+    store_db.close()
+
+
+@pytest.mark.anyio
+async def test_graph_build_poisoned_bundle_self_heals(tmp_path, fake_run, monkeypatch, no_s3_env, caplog):
+    """K6: a stored bundle whose SHA-256 verifies but that git cannot clone (here: honest
+    metadata over garbage bytes) is a poisoned object — the bundle key is deleted from the
+    store, graph.json survives, and the build falls back to the ordinary GitHub path,
+    whose fresh snapshot re-mirrors a good bundle."""
+    calls, _script = fake_run
+    commit = _seed_github_repo(tmp_path / "seed-repo")
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+
+    router = _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json())
+
+    async def routing(argv, timeout, cwd=None):
+        if argv[:2] == ["git", "ls-remote"]:
+            return 0, f"{commit}\tHEAD", ""
+        if argv[:2] == ["git", "clone"] and any(a.endswith(".bundle") for a in argv[2:]):
+            import subprocess
+
+            proc = subprocess.run(argv, capture_output=True, text=True, check=False)  # real: fails on the garbage
+            return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+        return await router(argv, timeout, cwd)
+
+    monkeypatch.setattr(gt, "_run", routing)
+
+    client = FakeS3Client()
+    # byte-perfect garbage: _put records the honest sha256, so the download verification
+    # passes — only a real git clone discovers the content is unusable
+    client._put(bundle_key("owner", "repo", commit), b"byte-perfect garbage: not a bundle")
+    client._put(graph_key("owner", "repo", commit), _graph_json())
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    store_db = GraphStore(tmp_path / "graphs.db")
+    result = await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+
+    assert "owner/repo@" + commit[:10] in result  # the build completed via the fallback
+    assert any("poisoned" in record.message for record in caplog.records)  # the diagnosis was logged
+    assert client.delete_calls == [bundle_key("owner", "repo", commit)]  # the poisoned bundle only
+    assert graph_key("owner", "repo", commit) in client.objects  # graph.json is never the poison target
+    assert bundle_key("owner", "repo", commit) in client.upload_calls  # a good bundle replaced it
+    assert any(argv[1:3] == ["clone", "--depth"] for argv in calls)  # the GitHub fallback clone ran
+    registered = store_db.find("owner", "repo")
+    assert registered is not None and registered.mirrored and registered.commit == commit
+    store_db.close()
+
+
+@pytest.mark.anyio
+async def test_graph_build_poisoned_bundle_delete_failure_still_falls_back(tmp_path, fake_run, monkeypatch, no_s3_env):
+    """The poisoned-bundle delete failing must not block the fallback: the build still
+    completes via GitHub (the delete failure is logged and swallowed)."""
+    calls, _script = fake_run
+    commit = _seed_github_repo(tmp_path / "seed-repo")
+    monkeypatch.setattr(gt, "_graphify_command", lambda: ["graphify"])
+
+    router = _real_clone_router(tmp_path, tmp_path / "seed-repo", calls, _graph_json())
+
+    async def routing(argv, timeout, cwd=None):
+        if argv[:2] == ["git", "ls-remote"]:
+            return 0, f"{commit}\tHEAD", ""
+        if argv[:2] == ["git", "clone"] and any(a.endswith(".bundle") for a in argv[2:]):
+            import subprocess
+
+            proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+            return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+        return await router(argv, timeout, cwd)
+
+    monkeypatch.setattr(gt, "_run", routing)
+
+    client = FakeS3Client()
+    key = bundle_key("owner", "repo", commit)
+    client._put(key, b"byte-perfect garbage: not a bundle")
+    client._put(graph_key("owner", "repo", commit), _graph_json())
+    client.fail_deletes = {key: ClientError(403, "AccessDenied")}
+    monkeypatch.setattr(gt, "s3_store_from_env", lambda env: S3Store(client))
+
+    store_db = GraphStore(tmp_path / "graphs.db")
+    result = await gt.graph_build(store_db, "owner", "repo", env={"GH_MCP_DATA_DIR": str(tmp_path)})
+
+    assert "owner/repo@" + commit[:10] in result  # the fallback still ran to completion
+    assert key in client.objects  # the undeletable poison stays (logged, non-fatal)
+    registered = store_db.find("owner", "repo")
+    assert registered is not None and registered.mirrored
     store_db.close()
 
 

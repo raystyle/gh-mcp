@@ -11,8 +11,11 @@ whole-bucket readwrite policy, so containment must not be operator-configurable)
     owner/repo/<commit>/graph.json      the graphify extraction of that commit
 
 Integrity: every upload stores the content's SHA-256 as object metadata, and every
-download re-hashes the file and compares against it. The ETag is never trusted —
-its meaning depends on the server and on the multipart shape of the upload.
+download re-hashes the file and compares against it. Every upload also reads the
+stored metadata back and compares it with the local hash before calling itself done
+— a PUT's own acknowledgement is not proof of what the store now serves. The ETag
+is never trusted — its meaning depends on the server and on the multipart shape of
+the upload.
 
 Pitfall map (vault decision-0001): existence checks use ``head_object`` on the one
 exact key (never a prefix listing, never ``head_bucket``); downloads go through
@@ -140,13 +143,30 @@ class S3Store:
 
     def upload(self, key: str, path: Path) -> None:
         """Put one file as one single-object PUT — a path argument (replayable on retry), no open
-        streams, and no multipart, which self-hosted S3 serves poorly under concurrency."""
+        streams, and no multipart, which self-hosted S3 serves poorly under concurrency —
+        then head the object back and compare its sha256 metadata with the local hash.
+
+        A mismatch means the store is not serving what was just put (a mangling or
+        misbehaving endpoint): the bad object is deleted so no poisoned mirror entry
+        survives, and the upload reports failure — the caller's next build retries.
+        """
         digest = _sha256_file(path)
         extra_args = {"Metadata": {_SHA256_META: digest}}
         try:
             self._client.upload_file(str(path), self._bucket, key, ExtraArgs=extra_args, Config=self._upload_config)
         except Exception as exc:
             raise self._friendly("Uploading", key, exc) from exc
+        stored = ((self._head(key) or {}).get("Metadata") or {}).get(_SHA256_META)
+        if stored != digest:
+            try:
+                self.delete(key)  # best effort: a delete failure must not mask the read-back error
+            except S3StoreError as exc:
+                logging.getLogger(__name__).warning("Could not delete the mismatched object %s: %s", self._uri(key), exc)
+            raise S3StoreError(
+                f"{self._uri(key)} failed its upload read-back: the store reports sha256 {stored or 'none'} "
+                f"where the uploaded file hashes to {digest}. The stored copy was removed where possible; "
+                "rebuild to upload a fresh one."
+            ) from None
 
     def list_prefix(self, prefix: str) -> list[tuple[str, datetime]]:
         """All (key, last-modified) pairs under a prefix, paginated via ListObjectsV2.
