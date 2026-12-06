@@ -244,6 +244,21 @@ uv tool install "gh-mcp[graph]"   # 或：uv tool install gh-mcp && uv tool inst
 
 服务器其余部分保持无状态：句柄只是模型传回的普通参数，图谱所需的一切（克隆、graph JSON、句柄库）都在一个数据目录下——默认 `~/.gh-mcp`，用 `GH_MCP_DATA_DIR` 覆盖，Docker 镜像中为 `/app/data`。代码解析本地且确定性（tree-sitter，无 LLM，数据不离开机器）。克隆和图谱仅限公开仓库；`graph_build` 在克隆前就拒绝非公开仓库，与其他工具一致。
 
+### S3 持久化（可选）
+
+配置 S3 后，每次构建都会镜像到对象存储——一个仅含 HEAD 的 git bundle 加上 graph.json，按 `owner/repo/<commit>` 寻址——之后构建同一 commit（含 rebuild）时直接从镜像还原：不打 GitHub 克隆、不重跑解析。`graph_list` 与构建输出会给已镜像的图谱打 `[s3]` 标记。
+
+四个环境变量齐备且装了 `[s3]` extra（boto3）时启用；缺任何一个则完全退化为纯本地行为，功能不受影响：
+
+```bash
+uv tool install "gh-mcp[graph,s3]"
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_ENDPOINT_URL=https://… AWS_DEFAULT_REGION=us-east-1
+```
+
+任何支持 SigV4 path-style 请求的 S3 兼容存储都可用。下载校验内容 SHA-256；上传走单对象 PUT。
+
+本地磁盘占用有界：`GH_MCP_REPO_CACHE_MB`（默认 2048，`0` 禁用）在缓存超限时按最久未用淘汰已镜像的克隆——`graph_query` 会按需从 S3 重取缺失的 graph.json。存储侧 `GH_MCP_S3_KEEP_COMMITS`（默认 3，`0` 禁用）每仓库只保留最近 N 个 commit。
+
 ## Agent skill
 
 [`skills/gh-research/`](skills/gh-research/) 是标准 [Agent Skills](https://agentskills.io) 格式的技能，把十一个工具组织成先例研究工作流：搜索定位 → 读取理解 → 图谱分析，附测试用例分析与错误恢复模式。可装进任何兼容 skills 的 agent（Claude Code、Cursor 等）：

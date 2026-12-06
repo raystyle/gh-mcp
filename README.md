@@ -247,6 +247,21 @@ uv tool install "gh-mcp[graph]"   # or: uv tool install gh-mcp && uv tool instal
 
 The server is otherwise stateless; a handle is just an argument the model passes back, and everything a graph needs (clone, graph JSON, handle store) lives under one data directory: `~/.gh-mcp` by default, `GH_MCP_DATA_DIR` to override, `/app/data` in the Docker image. Code parsing is local and deterministic (tree-sitter, no LLM, nothing leaves the machine). Clones and graphs are public repositories only; `graph_build` refuses a non-public repository before cloning, like every other tool.
 
+### S3 persistence (optional)
+
+With S3 configured, every build is mirrored to an object store — a HEAD-only git bundle and the graph.json, keyed `owner/repo/<commit>` — and a later build of the same commit (rebuild included) restores from the mirror: no GitHub clone, no re-extraction. `graph_list` and build output mark mirrored graphs with `[s3]`.
+
+Enabled when all four environment variables are present and the `[s3]` extra (boto3) is installed; missing any one leaves the server fully functional, just local-only:
+
+```bash
+uv tool install "gh-mcp[graph,s3]"
+export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… AWS_ENDPOINT_URL=https://… AWS_DEFAULT_REGION=us-east-1
+```
+
+Works with any S3-compatible store that speaks SigV4 path-style requests. Downloads verify the content SHA-256; uploads are single PUTs.
+
+Local disk stays bounded: `GH_MCP_REPO_CACHE_MB` (default 2048, `0` disables) evicts least-recently-used mirrored clones when the cache exceeds it — `graph_query` simply refetches a missing graph.json from S3 on demand. On the store side, `GH_MCP_S3_KEEP_COMMITS` (default 3, `0` disables) keeps only the newest N commits per repository.
+
 ## Agent skill
 
 [`skills/gh-research/`](skills/gh-research/) is a standard [Agent Skills](https://agentskills.io)-format skill that turns the eleven tools into a precedent-research workflow: locate with search, understand with reads, analyze with graphs, plus test-suite-analysis and error-recovery patterns. Install it into any skills-compatible agent (Claude Code, Cursor, and others):
