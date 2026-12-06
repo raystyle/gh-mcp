@@ -110,6 +110,7 @@ def test_initialize_list_tools_call_tool(monkeypatch: pytest.MonkeyPatch):
         )
         tool_names = {tool["name"] for tool in listed["result"]["tools"]}
         assert tool_names == {
+            "get_commit",
             "get_file_contents",
             "get_issue",
             "get_pull_request",

@@ -285,6 +285,7 @@ def test_issue_detail_rendering():
         "`o/r` — issue #7: Crash on start\n"
         "closed · bug, crash · 3 comments · opened by alice · 2026-01-02\n"
         "https://github.com/o/r/issues/7\n"
+        "Call again with comments=true to read the 3 comments.\n"
         "Lines 1–2 of 2 of the description.\n"
         "\n"
         "steps to reproduce\n"
@@ -337,11 +338,14 @@ async def test_tool_logic_search_lists_issues_and_get_issue_reads_one():
 
 @pytest.mark.anyio
 async def test_tool_logic_get_pull_request_uses_the_pulls_endpoint():
+    from gh_mcp.server import get_pull_request
+
     table = {REPO: public, PULL: static(issue_item(8, title="Fix", pull_request=True))}
     async with FakeGitHub(routes(table)).client() as client:
         app = AppContext(client=client, has_token=True)
-        text = await get_issue(app, "o", "r", 8, kind="pull_request")
+        text = await get_pull_request(app, "o", "r", 8)
         assert "`o/r` — pull request #8: Fix" in text
+        assert "call again with comments=true" not in text  # no comments on this one
 
 
 @pytest.mark.anyio

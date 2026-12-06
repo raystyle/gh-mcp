@@ -22,12 +22,14 @@ from .github import (
     MAX_LIMIT,
     MAX_LINES,
     MAX_QUERY_LENGTH,
+    CommitDetail,
     CommitSort,
     GitHubClient,
     GitHubError,
     IssueKind,
     IssueSort,
     Order,
+    PullDetail,
     RepoSort,
 )
 from .graph_store import GraphStore, StoreError
@@ -39,6 +41,7 @@ from .graphify_tools import (
     graph_query,
 )
 from .render import code as render_code
+from .render import commit as render_commit
 from .render import commits as render_commits
 from .render import file_contents as render_file_contents
 from .render import issue as render_issue
@@ -56,8 +59,10 @@ natural-language words are also accepted. Sort is relevance unless you ask other
 After a search, `get_file_contents` opens what you found: a file by path, a directory
 listing, or (with `recursive`) a repository's whole tree. `search_issues` and
 `search_pull_requests` find issues and PRs in public repositories; `get_issue` and
-`get_pull_request` read one in full. `search_commits` finds individual commits — how a
-feature landed or a bug was fixed. For deep analysis of one repository, `graph_build`
+`get_pull_request` read one in full — `get_issue` can include its conversation comments,
+`get_pull_request` its changed files, full diff, review comments and reviews.
+`search_commits` finds individual commits; `get_commit` reads one — message, author,
+touched files and per-file patches. For deep analysis of one repository, `graph_build`
 turns it into a queryable knowledge graph; ask `graph_query` questions against the
 returned handle, and `graph_list` recalls what is already built. All tools serve public
 repositories only."""
@@ -224,17 +229,55 @@ async def get_issue(
     repo: str,
     number: int,
     *,
-    kind: IssueKind = "issue",
+    comments: bool = False,
 ) -> str:
-    """Logic behind the ``get_issue`` and ``get_pull_request`` tools. Returns markdown text."""
+    """Logic behind the ``get_issue`` tool. Returns markdown text."""
     try:
-        if kind == "pull_request":
-            result = await app.client.get_pull_request(owner, repo, number)
-        else:
-            result = await app.client.get_issue(owner, repo, number)
+        result = await app.client.get_issue(owner, repo, number, comments=comments)
     except GitHubError as exc:
         raise ToolError(str(exc)) from exc
-    return render_issue(result, kind)
+    return render_issue(result, "issue")
+
+
+async def get_pull_request(
+    app: AppContext,
+    owner: str,
+    repo: str,
+    number: int,
+    *,
+    detail: PullDetail = "none",
+    review_comments: bool = False,
+    reviews: bool = False,
+) -> str:
+    """Logic behind the ``get_pull_request`` tool. Returns markdown text."""
+    try:
+        result = await app.client.get_pull_request(
+            owner,
+            repo,
+            number,
+            detail=detail,
+            review_comments=review_comments,
+            reviews=reviews,
+        )
+    except GitHubError as exc:
+        raise ToolError(str(exc)) from exc
+    return render_issue(result, "pull_request")
+
+
+async def get_commit(
+    app: AppContext,
+    owner: str,
+    repo: str,
+    sha: str,
+    *,
+    detail: CommitDetail = "stats",
+) -> str:
+    """Logic behind the ``get_commit`` tool. Returns markdown text."""
+    try:
+        result = await app.client.get_commit(owner, repo, sha, detail=detail)
+    except GitHubError as exc:
+        raise ToolError(str(exc)) from exc
+    return render_commit(result)
 
 
 async def get_file_contents(
@@ -447,9 +490,21 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         repo: Repo,
         issue_number: IssueNumber,
         ctx: Context,
+        comments: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Also read the conversation comments (up to 100, newest last): author, date and body of each. "
+                    "For a pull request number, these are its conversation comments; inline diff comments are read "
+                    "by get_pull_request with review_comments=true."
+                ),
+            ),
+        ] = False,
     ) -> str:
-        """Read one issue in a public GitHub repository: title, state, labels, author and description."""
-        return await get_issue(_app(ctx), owner, repo, issue_number)
+        """Read one issue in a public GitHub repository: title, state, labels, author and description.
+
+        With comments=true, the conversation comments are included (up to 100)."""
+        return await get_issue(_app(ctx), owner, repo, issue_number, comments=comments)
 
     @server.tool(name="get_pull_request", annotations=READ_ONLY, structured_output=False)
     async def _tool_get_pull_request(
@@ -457,9 +512,72 @@ def create_server(env: Mapping[str, str] | None = None) -> MCPServer:
         repo: Repo,
         pull_number: IssueNumber,
         ctx: Context,
+        detail: Annotated[
+            PullDetail,
+            Field(
+                description=(
+                    "How much of the changes to read. none (default): title, state, labels, author, description only. "
+                    "stats: also the changed-file list (name, status, +adds/-dels, up to 100 files) without patch text. "
+                    "full_patch: also the full diff as raw text in a diff code block, clipped to 20,000 characters."
+                ),
+            ),
+        ] = "none",
+        review_comments: Annotated[
+            bool,
+            Field(
+                description=("Also read the inline review comments on the diff (up to 100): file, line, author and body of each."),
+            ),
+        ] = False,
+        reviews: Annotated[
+            bool,
+            Field(
+                description=("Also read the submitted reviews (up to 100): state (approved, changes_requested, …), author and summary."),
+            ),
+        ] = False,
     ) -> str:
-        """Read one pull request in a public GitHub repository: title, state, labels, author and description."""
-        return await get_issue(_app(ctx), owner, repo, pull_number, kind="pull_request")
+        """Read one pull request in a public GitHub repository: title, state, labels, author and description.
+
+        With detail=stats also its changed-file list, with detail=full_patch also the
+        full diff; review_comments=true and reviews=true add those too."""
+        return await get_pull_request(
+            _app(ctx),
+            owner,
+            repo,
+            pull_number,
+            detail=detail,
+            review_comments=review_comments,
+            reviews=reviews,
+        )
+
+    @server.tool(name="get_commit", annotations=READ_ONLY, structured_output=False)
+    async def _tool_get_commit(
+        owner: Owner,
+        repo: Repo,
+        sha: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=100,
+                description="Commit SHA (full or abbreviated) — or a branch or tag name, which the API resolves too.",
+            ),
+        ],
+        ctx: Context,
+        detail: Annotated[
+            CommitDetail,
+            Field(
+                description=(
+                    "How much of the changes to read. stats (default): message, author, date and the touched-file list "
+                    "(name, status, +adds/-dels, up to 300 files) without patch text. "
+                    "full_patch: also each file's patch in diff code blocks, within a shared 20,000-character budget. "
+                    "none: message, author and date only."
+                ),
+            ),
+        ] = "stats",
+    ) -> str:
+        """Read one commit of a public GitHub repository: message, author, date, and the files it touched with per-file patches.
+
+        Find the SHA with search_commits, then read it here for how the change landed."""
+        return await get_commit(_app(ctx), owner, repo, sha, detail=detail)
 
     @server.tool(name="graph_build", annotations=GRAPH_TOOLS, structured_output=False)
     async def _tool_graph_build(

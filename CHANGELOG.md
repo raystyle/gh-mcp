@@ -4,6 +4,14 @@ Notable changes to gh-mcp. The format follows [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- Read-surface completion, modeled on the official github/github-mcp-server tool semantics:
+  - `get_pull_request` grows a `detail` parameter — `none` (default, unchanged behavior), `stats` (changed-file list: name, status, +adds/-dels per file, up to 100 files, deliberately without patch text) and `full_patch` (the full diff fetched with `Accept: application/vnd.github.diff` and rendered as raw text in a diff code block — never JSON-wrapped — clipped to 20,000 characters, file list unaffected). Large diffs are not paginated (official #625 ruling); the character budget and a truncation note pointing at the URL protect the model context instead.
+  - `get_issue` grows `comments` (conversation comments, up to 100; the same endpoint serves a PR's conversation comments, with a note that diff-line comments are read via `get_pull_request`); `get_pull_request` grows `review_comments` (inline comments on the diff) and `reviews` (submitted reviews: state, author, summary), each capped at 100 per call.
+  - New tool `get_commit`: message, author, date and the touched files (up to 300, GitHub's cap) with a `detail` level — `stats` (default, no patches), `full_patch` (per-file patches within a shared 20,000-character budget), `none` (metadata only). Comment bodies follow the existing 100-line description discipline.
+- The visibility check now runs alongside every requested view's request concurrently (same get_file_contents pattern); a private repository is still refused before any content is returned.
+
 ## [0.5.1] — 2026-12-05
 
 ### Fixed

@@ -8,7 +8,7 @@ license: MIT
 
 ## Overview
 
-gh-mcp is a read-only MCP server for public GitHub data. This skill turns its eleven tools into a research workflow: locate (search), understand (read), and analyze (graph). Results are always public repositories; output is compact markdown sized for a model context.
+gh-mcp is a read-only MCP server for public GitHub data. This skill turns its twelve tools into a research workflow: locate (search), understand (read), and analyze (graph). Results are always public repositories; output is compact markdown sized for a model context.
 
 ## Workflow
 
@@ -28,7 +28,9 @@ Queries take GitHub search qualifiers (`repo:`, `language:`, `stars:>N`, `topic:
 ### Phase 2 — Understand with read tools
 
 - `get_file_contents(owner, repo, path, ref, recursive, start_line, end_line)` — a file's lines (400 per window; continue with the returned `start_line`), a directory listing, or with `recursive: true` a subtree (400 entries; narrow with `path` when told to).
-- `get_issue(owner, repo, issue_number)` / `get_pull_request(..., pull_number)` — one issue or PR with its description (first 100 lines) and the URL for the rest.
+- `get_issue(owner, repo, issue_number, comments)` — one issue with its description (first 100 lines) and, with `comments: true`, the conversation comments (reproduction conditions and fixes usually live here). For a PR number, `comments: true` reads its conversation comments; diff-line comments are read by `get_pull_request` with `review_comments: true`.
+- `get_pull_request(owner, repo, pull_number, detail, review_comments, reviews)` — one PR: description always; `detail: "stats"` adds the changed-file list (+adds/-dels per file, no patch text); `detail: "full_patch"` adds the full diff as raw text (20,000-character budget); `review_comments: true` and `reviews: true` add the inline diff comments and the submitted reviews.
+- `get_commit(owner, repo, sha, detail)` — one commit: message, author, date, and with `detail: "full_patch"` each file's patch (shared 20,000-character budget). Find the SHA with `search_commits`, or read what a fix actually touched.
 
 Standard loop: search to hit, read to verify, quote `repo:owner/name` back into the next search to narrow.
 

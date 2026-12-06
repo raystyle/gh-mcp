@@ -23,10 +23,11 @@ from gh_mcp.server import AppContext, create_server, search_code, search_reposit
 
 
 @pytest.mark.anyio
-async def test_exposes_exactly_eleven_tools_with_honest_annotations():
+async def test_exposes_exactly_twelve_tools_with_honest_annotations():
     tools = {tool.name: tool for tool in await create_server(env={}).list_tools()}
 
     assert sorted(tools) == [
+        "get_commit",
         "get_file_contents",
         "get_issue",
         "get_pull_request",
@@ -46,6 +47,7 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
 
     # GitHub-facing tools are read-only; the graph tools write locally (clones, graphs).
     for name in (
+        "get_commit",
         "get_file_contents",
         "get_issue",
         "get_pull_request",
@@ -116,12 +118,27 @@ async def test_exposes_exactly_eleven_tools_with_honest_annotations():
     ]
 
     get_issue_schema = tools["get_issue"].input_schema
-    assert sorted(get_issue_schema["properties"]) == ["issue_number", "owner", "repo"]
+    assert sorted(get_issue_schema["properties"]) == ["comments", "issue_number", "owner", "repo"]
     assert get_issue_schema["required"] == ["owner", "repo", "issue_number"]
 
     get_pull_schema = tools["get_pull_request"].input_schema
-    assert sorted(get_pull_schema["properties"]) == ["owner", "pull_number", "repo"]
+    assert sorted(get_pull_schema["properties"]) == [
+        "detail",
+        "owner",
+        "pull_number",
+        "repo",
+        "review_comments",
+        "reviews",
+    ]
     assert get_pull_schema["required"] == ["owner", "repo", "pull_number"]
+    assert get_pull_schema["properties"]["detail"]["enum"] == ["none", "stats", "full_patch"]
+
+    commit_schema = tools["get_commit"].input_schema
+    assert sorted(commit_schema["properties"]) == ["detail", "owner", "repo", "sha"]
+    assert commit_schema["required"] == ["owner", "repo", "sha"]
+    assert commit_schema["properties"]["detail"]["enum"] == ["none", "stats", "full_patch"]
+    assert commit_schema["properties"]["sha"]["minLength"] == 1
+    assert commit_schema["properties"]["sha"]["maxLength"] == 100
 
     file_schema = tools["get_file_contents"].input_schema
     assert sorted(file_schema["properties"]) == [
@@ -235,6 +252,7 @@ def test_stdio_handshake_tool_list_and_token_guidance():
 
         tools = {tool["name"]: tool for tool in server.rpc(2, "tools/list")["tools"]}
         assert sorted(tools) == [
+            "get_commit",
             "get_file_contents",
             "get_issue",
             "get_pull_request",
